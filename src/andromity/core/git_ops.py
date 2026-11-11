@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 from pathlib import Path
 from typing import Any, Callable, Optional, List, Union, TYPE_CHECKING
 
@@ -13,6 +14,36 @@ SNAPSHOT_BRANCH = "andromity-snapshots"
 # Where snapshots go while someone has the snapshot branch checked out: moving that branch would commit
 # their working files onto the branch they are working on.
 CHECKED_OUT_SNAPSHOT_REF = "refs/andromity/snapshots"
+GIT_MISSING = ("Git is not installed or not on PATH. Andromity still edits files, but undo snapshots, "
+               "Changes Review, receipt diffs and pull requests need Git. Install it from "
+               "https://git-scm.com/downloads, then restart Andromity.")
+_git_state: dict = {"found": False, "unusable": False}
+
+
+def git_available() -> bool:
+    """True when a git program is on PATH (or set by GIT_PYTHON_GIT_EXECUTABLE) and GitPython could start it."""
+    if _git_state["unusable"]:
+        return False
+    if not _git_state["found"]:
+        _git_state["found"] = shutil.which(os.environ.get("GIT_PYTHON_GIT_EXECUTABLE") or "git") is not None
+    return _git_state["found"]
+
+
+def without_repository(reason: str) -> str:
+    return reason if git_available() else GIT_MISSING
+
+
+def _gitpython():
+    """The GitPython module, or None when Git is missing or GitPython cannot start it."""
+    if not git_available():
+        return None
+    try:
+        import git
+    except ImportError:
+        _git_state["unusable"] = True
+        log.warning("GitPython could not start the git program")
+        return None
+    return git
 
 
 def snapshot_branch_checked_out(repo: "Repo") -> bool:
@@ -125,12 +156,14 @@ async def run_restoration(function: Callable[..., Any], *args: Any) -> Any:
 
 
 def get_repo(path: Optional[Path] = None) -> Optional["Repo"]:
-    from git import Repo, InvalidGitRepositoryError, NoSuchPathError  # lazy
+    git = _gitpython()
+    if git is None:
+        return None
     if path is None:
         path = Path.cwd()
     try:
-        return Repo(path, search_parent_directories=True)
-    except (InvalidGitRepositoryError, NoSuchPathError):
+        return git.Repo(path, search_parent_directories=True)
+    except (git.InvalidGitRepositoryError, git.NoSuchPathError):
         return None
 
 
@@ -142,6 +175,8 @@ def ensure_git_tracking(project_path: Path) -> tuple["Repo", bool]:
 
     Returns (repo, was_just_created).
     """
+    if _gitpython() is None:
+        raise RuntimeError(GIT_MISSING)
     from git import Repo, InvalidGitRepositoryError, NoSuchPathError
 
     # Already inside a git repo — nothing to do.
@@ -193,6 +228,8 @@ def create_pre_edit_snapshot(
     or None on failure.
     """
     import os, tempfile
+    if _gitpython() is None:
+        return None
     from git.exc import GitCommandError
     try:
         if isinstance(repo_or_path, (str, Path)):

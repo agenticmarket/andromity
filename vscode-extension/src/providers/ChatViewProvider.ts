@@ -23,6 +23,7 @@ import { BackgroundTaskPanel } from "../panels/BackgroundTaskPanel.js";
 import { ChangesReviewPanel } from "../panels/ChangesReviewPanel.js";
 import type { TurnRef } from "../panels/pullRequestController.js";
 import { warnIfOnSnapshotBranch } from "../integrations/snapshotBranchWarning.js";
+import { warnIfGitMissing } from "../integrations/missingGitWarning.js";
 import { reviewTargetFromLabel, type ReviewHost, type ReviewTarget } from "../integrations/pullRequest/reviewPullRequest.js";
 import { PythonBridge } from "../server/PythonBridge.js";
 import { RpcClient } from "../server/RpcClient.js";
@@ -562,6 +563,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               client !== this._rpcClient ||
               (this._webviewReady && !this._isStartupStateDelivered()))
           );
+          void warnIfGitMissing(this._rpcClient);
         } finally {
           this._startupLoad = null;
         }

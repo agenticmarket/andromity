@@ -1183,7 +1183,9 @@ def _changed_files(record: Dict[str, Any], project: Path, repo: Any, edited: Lis
         from andromity.core.git_ops import get_repo
         repo = get_repo(project)
     if repo is None:
-        notes.append("No git repository was found, so changed files come from the agent's own edits only.")
+        from andromity.core.git_ops import git_available
+        notes.append("No git repository was found, so changed files come from the agent's own edits only."
+                     if git_available() else "Git is not installed, so changed files come from the agent's own edits only.")
         return fallback, False
     root = Path(repo.working_tree_dir).resolve()
     scope = [] if project == root else ["--", ":(literal)" + project.relative_to(root).as_posix()]

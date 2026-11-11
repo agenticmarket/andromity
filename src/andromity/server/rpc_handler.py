@@ -77,6 +77,8 @@ from andromity.core.events import (
 from andromity.core.git_ops import (
     create_pre_edit_snapshot,
     ensure_git_tracking,
+    git_available,
+    without_repository,
     get_repo,
     restore_snapshot,
     list_snapshots,
@@ -3181,6 +3183,7 @@ class JsonRpcHandler:
             "tools_count": len(tools),
             "tools": tools,
             "active_sessions": len(self._active_sessions),
+            "git_available": await asyncio.to_thread(git_available),
         }
 
     # ── Trust & Security ────────────────────────────────────────────────────────
@@ -3328,7 +3331,7 @@ class JsonRpcHandler:
         repo = self._review_repo(params)
         try:
             if not repo:
-                raise ValueError("Not a Git repository.")
+                raise ValueError(without_repository("Not a Git repository."))
             self._review_file_path(repo, params)
             return {"content": await asyncio.to_thread(show_file, repo, params.get("path", ""), params.get("ref", "HEAD"))}
         finally:
@@ -3349,7 +3352,7 @@ class JsonRpcHandler:
             return None, None, "Trust this workspace to review its turns."
         repo = get_repo(Path(session.project_path))
         if repo is None:
-            return None, None, "This folder isn't a git repository, so turns have no snapshots."
+            return None, None, without_repository("This folder isn't a git repository, so turns have no snapshots.")
         return session, repo, None
 
     async def rpc_pr_provenance(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -3363,7 +3366,7 @@ class JsonRpcHandler:
             return {"success": False, "error": "Trust this workspace to match its turns."}
         repo = get_repo(Path(project))
         if repo is None:
-            return {"success": False, "error": "This folder isn't a git repository."}
+            return {"success": False, "error": without_repository("This folder isn't a git repository.")}
 
         def _sessions():
             stored = Session.list_sessions(project, limit=200)
@@ -3460,7 +3463,7 @@ class JsonRpcHandler:
         repo = self._review_repo(params, mutate=True)
         try:
             if not repo:
-                raise ValueError("Not a Git repository. No files were changed.")
+                raise ValueError(without_repository("Not a Git repository. No files were changed."))
             self._review_file_path(repo, params)
             root = str(Path(repo.working_tree_dir).resolve())
             self._git_mutating_roots.add(root)

@@ -467,7 +467,13 @@ class AndromityApp(App):
         Runs in a background thread so it never blocks the UI."""
         def _job():
             try:
-                from andromity.core.git_ops import ensure_git_tracking
+                from andromity.core.git_ops import GIT_MISSING, ensure_git_tracking, git_available
+                if not git_available():
+                    self.call_from_thread(
+                        self.query_one(ChatPanel).add_system_message,
+                        f"[$warning]Git not found.[/] {GIT_MISSING}",
+                    )
+                    return
                 _, was_created = ensure_git_tracking(Path(self._project_path))
                 if was_created:
                     self.call_from_thread(
