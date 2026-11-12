@@ -77,6 +77,11 @@ from andromity.core.events import (
 from andromity.core.git_ops import (
     create_pre_edit_snapshot,
     ensure_git_tracking,
+    GIT_MISSING,
+    git_available,
+    git_went_missing,
+    is_git_not_found,
+    without_repository,
     get_repo,
     restore_snapshot,
     list_snapshots,
@@ -557,11 +562,16 @@ class JsonRpcHandler:
             return JsonRpcResponse.err(request.id, INTERNAL_ERROR, str(e))
         except Exception as e:
             log.exception("Error executing RPC method %s: %s", request.method, e)
+            git_missing = is_git_not_found(e)
+            if git_missing:
+                git_went_missing()
             if request.is_notification():
                 return None
             err_msg = str(e)
+            if git_missing:
+                err_msg = GIT_MISSING
             # Prevent leaking local system usernames, file paths, or raw DB operational queries
-            if (
+            elif (
                 "OperationalError" in type(e).__name__
                 or "sqlite3" in type(e).__name__.lower()
                 or "\\Users\\" in err_msg
@@ -1206,7 +1216,7 @@ class JsonRpcHandler:
         rollback_msg = "Conversation restored; no file checkpoint available."
         if records:
             if not repo:
-                return {"success": False, "error": "The repository is unavailable. No conversation messages were removed."}
+                return {"success": False, "error": without_repository("The repository is unavailable.") + " No conversation messages were removed."}
             try:
                 from andromity.core.git_ops import rollback_recorded_turns, run_restoration
                 root = str(Path(repo.working_tree_dir).resolve())
@@ -3181,6 +3191,7 @@ class JsonRpcHandler:
             "tools_count": len(tools),
             "tools": tools,
             "active_sessions": len(self._active_sessions),
+            "git_available": await asyncio.to_thread(git_available),
         }
 
     # ── Trust & Security ────────────────────────────────────────────────────────
@@ -3328,7 +3339,7 @@ class JsonRpcHandler:
         repo = self._review_repo(params)
         try:
             if not repo:
-                raise ValueError("Not a Git repository.")
+                raise ValueError(without_repository("Not a Git repository."))
             self._review_file_path(repo, params)
             return {"content": await asyncio.to_thread(show_file, repo, params.get("path", ""), params.get("ref", "HEAD"))}
         finally:
@@ -3349,7 +3360,7 @@ class JsonRpcHandler:
             return None, None, "Trust this workspace to review its turns."
         repo = get_repo(Path(session.project_path))
         if repo is None:
-            return None, None, "This folder isn't a git repository, so turns have no snapshots."
+            return None, None, without_repository("This folder isn't a git repository, so turns have no snapshots.")
         return session, repo, None
 
     async def rpc_pr_provenance(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -3363,7 +3374,7 @@ class JsonRpcHandler:
             return {"success": False, "error": "Trust this workspace to match its turns."}
         repo = get_repo(Path(project))
         if repo is None:
-            return {"success": False, "error": "This folder isn't a git repository."}
+            return {"success": False, "error": without_repository("This folder isn't a git repository.")}
 
         def _sessions():
             stored = Session.list_sessions(project, limit=200)
@@ -3460,7 +3471,7 @@ class JsonRpcHandler:
         repo = self._review_repo(params, mutate=True)
         try:
             if not repo:
-                raise ValueError("Not a Git repository. No files were changed.")
+                raise ValueError(without_repository("Not a Git repository.") + " No files were changed.")
             self._review_file_path(repo, params)
             root = str(Path(repo.working_tree_dir).resolve())
             self._git_mutating_roots.add(root)

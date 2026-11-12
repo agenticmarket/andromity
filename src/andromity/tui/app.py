@@ -467,7 +467,13 @@ class AndromityApp(App):
         Runs in a background thread so it never blocks the UI."""
         def _job():
             try:
-                from andromity.core.git_ops import ensure_git_tracking
+                from andromity.core.git_ops import GIT_MISSING, ensure_git_tracking, git_available
+                if not git_available():
+                    self.call_from_thread(
+                        self.query_one(ChatPanel).add_system_message,
+                        f"[$warning]Git not found.[/] {GIT_MISSING}",
+                    )
+                    return
                 _, was_created = ensure_git_tracking(Path(self._project_path))
                 if was_created:
                     self.call_from_thread(
@@ -2661,7 +2667,10 @@ Your output must be:
                 bar, keep_draft = None, False
 
             short = undone_prompt[:60] + ("…" if len(undone_prompt) > 60 else "")
-            file_note = "[green]✓ Files reverted[/] " if files_reverted else "[yellow]⚠ File revert unavailable (no git repo)[/] "
+            from andromity.core.git_ops import git_known_missing
+            file_note = ("[green]✓ Files reverted[/] " if files_reverted
+                         else "[yellow]⚠ File revert unavailable (Git is not installed)[/] " if git_known_missing()
+                         else "[yellow]⚠ File revert unavailable (no git repo)[/] ")
             prompt_note = "[cyan]Your draft was kept[/]" if keep_draft else "[cyan]Prompt restored to input[/]"
             chat.add_system_message(
                 f"[bold green]↩ Undone:[/] \"{escape(short)}\"\n"
