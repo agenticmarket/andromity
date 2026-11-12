@@ -2,6 +2,19 @@
 
 All notable changes to Andromity are tracked here. We follow semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+- **The GitHub Action's description no longer promises coding tasks.** It reviews pull requests; task mode only replies that tasks aren't supported.
+- **A failed review no longer posts the provider's raw error.** The comment names the cause (key not accepted, unknown model, rate limit, out of credits, diff too large for the model, provider unreachable) with what to do, and links to the run's log.
+- **Long reviews are shortened to fit GitHub's comment limit**, an empty model answer posts a notice instead of replacing the previous review, and the Action finds its comment after the first 100 comments.
+
+### Security
+- **The Action's review comment can't be hijacked or blocked.** It only updates a comment it wrote, and posts a new one if an update is refused.
+- **Text from pull requests, providers and GitHub is cleaned before it reaches the Action log**, so it can't forge workflow commands or terminal output, and API keys and tokens are masked in encoded forms too.
+- **A review started from a comment needs an owner, member or collaborator**, so others can't spend the model key.
+- **The GitHub token is never sent to another host on a redirect.** GitHub Enterprise Server works through `GITHUB_API_URL`.
+
 ## [0.2.27] — 2026-11-11
 
 ### Added

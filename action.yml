@@ -1,5 +1,5 @@
 name: "Andromity Coding Agent"
-description: "Autonomous Pull Request reviews and code tasks powered by Andromity."
+description: "AI code review for pull requests. Posts one review comment per PR using your own model API key."
 author: "Agentic Market"
 branding:
   icon: "code"
@@ -19,7 +19,7 @@ inputs:
     required: false
     default: ${{ github.token }}
   mode:
-    description: "Operation mode: 'review' for automated PR code reviews, 'task' currently returns an explicit unsupported error."
+    description: "Operation mode. 'review' (default) posts an AI review on the pull request. 'task' is kept for backward compatibility and only replies that coding tasks are not supported."
     required: false
     default: "review"
   model:
@@ -27,7 +27,7 @@ inputs:
     required: false
     default: "openrouter/deepseek/deepseek-v4.1-flash"
   prompt:
-    description: "Optional custom instruction for the review or task."
+    description: "Optional extra instructions for the review."
     required: false
     default: ""
 
