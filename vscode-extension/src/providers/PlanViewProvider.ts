@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
-import { getNonce } from "./webviewSecurity.js";
+import { getNonce, scriptJson } from "./webviewSecurity.js";
 import { RpcClient } from "../server/RpcClient.js";
+import { hasPlan, planFileName, planToMarkdown } from "./planMarkdown.js";
 
 export class PlanViewProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = "andromity.planView";
@@ -73,6 +74,7 @@ export class PlanViewProvider implements vscode.WebviewViewProvider {
     webviewView.webview.html = this._getHtmlForWebview(webviewView.webview);
 
     webviewView.webview.onDidReceiveMessage(async (message) => {
+      if (!message || typeof message !== "object") return;
       switch (message.type) {
         case "webview_ready":
           this.updatePlan(this._currentPlan, this._currentSessionId);
@@ -83,6 +85,12 @@ export class PlanViewProvider implements vscode.WebviewViewProvider {
         case "reject_plan":
           this._planActionHandler?.(false, message.feedback || "", this._currentSessionId);
           break;
+        case "copy_plan_markdown":
+          await this._copyPlan();
+          break;
+        case "download_plan":
+          await this._downloadPlan();
+          break;
       }
     });
 
@@ -91,9 +99,62 @@ export class PlanViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  private _exportDone(action: "copy" | "download"): void {
+    try {
+      void Promise.resolve(this._view?.webview.postMessage({ type: "plan_export_done", action })).catch(() => {});
+    } catch {
+      return;
+    }
+  }
+
+  private async _copyPlan(): Promise<void> {
+    const plan = this._currentPlan;
+    if (!hasPlan(plan)) return;
+    try {
+      await vscode.env.clipboard.writeText(planToMarkdown(plan));
+    } catch {
+      void vscode.window.showWarningMessage("Andromity couldn't copy the plan. Try again.");
+      return;
+    }
+    this._exportDone("copy");
+  }
+
+  private _saving = false;
+
+  private async _downloadPlan(): Promise<void> {
+    const plan = this._currentPlan;
+    if (!hasPlan(plan) || this._saving) return;
+    this._saving = true;
+    try {
+      const markdown = planToMarkdown(plan);
+      const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+      let target: vscode.Uri | undefined;
+      try {
+        target = await vscode.window.showSaveDialog({
+          defaultUri: folder ? vscode.Uri.joinPath(folder, planFileName(plan)) : undefined,
+          filters: { Markdown: ["md"] },
+          saveLabel: "Save plan",
+          title: "Save plan as Markdown",
+        });
+        if (!target) return;
+        await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(markdown));
+      } catch {
+        void vscode.window.showWarningMessage("Andromity couldn't save the plan there. Choose another folder and try again.");
+        return;
+      }
+      this._exportDone("download");
+      const saved = target;
+      void Promise.resolve(vscode.window.showInformationMessage(`Plan saved to ${vscode.workspace.asRelativePath(saved)}.`, "Open"))
+        .then((choice) => (choice === "Open" ? vscode.window.showTextDocument(saved) : undefined))
+        .then(undefined, () => {});
+    } finally {
+      this._saving = false;
+    }
+  }
+
   private _getHtmlForWebview(webview: vscode.Webview): string {
     const nonce = getNonce();
-    const embeddedPlanJson = JSON.stringify(this._currentPlan || null);
+    const embeddedPlanJson = scriptJson(this._currentPlan || null);
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -138,6 +199,48 @@ export class PlanViewProvider implements vscode.WebviewViewProvider {
       align-items: center;
       gap: 8px;
       color: var(--accent);
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+    .plan-title {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .plan-actions {
+      display: flex;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .plan-action-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--pending-fg);
+      cursor: pointer;
+    }
+    .plan-action-btn:hover {
+      background: var(--vscode-toolbar-hoverBackground, rgba(255, 255, 255, 0.06));
+      color: var(--fg);
+    }
+    .plan-action-btn:focus-visible {
+      outline: 1px solid var(--vscode-focusBorder, var(--accent));
+      outline-offset: 1px;
+    }
+    .plan-action-btn.is-done {
+      color: var(--done-fg);
     }
     .status-badge {
       display: inline-flex;
@@ -320,10 +423,35 @@ export class PlanViewProvider implements vscode.WebviewViewProvider {
     const app = document.getElementById('app');
     window.embeddedPlan = ${embeddedPlanJson};
 
+    const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+    const DOWNLOAD_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>';
+    const DONE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+    const exportTimers = {};
+
+    function showExportDone(action) {
+      const button = document.querySelector('[data-action="' + action + '-plan"]');
+      if (!button) return;
+      const idle = action === 'copy' ? COPY_ICON : DOWNLOAD_ICON;
+      const label = action === 'copy' ? 'Copy as Markdown' : 'Download as Markdown';
+      button.innerHTML = DONE_ICON;
+      button.classList.add('is-done');
+      button.title = action === 'copy' ? 'Copied' : 'Saved';
+      const status = document.getElementById('plan-export-status');
+      if (status) status.textContent = action === 'copy' ? 'Plan copied as Markdown' : 'Plan saved';
+      clearTimeout(exportTimers[action]);
+      exportTimers[action] = setTimeout(function() {
+        button.innerHTML = idle;
+        button.classList.remove('is-done');
+        button.title = label;
+      }, 1500);
+    }
+
     window.addEventListener('message', event => {
       const msg = event.data;
-      if (msg.type === 'plan_updated' && msg.plan) {
-        renderPlan(msg.plan);
+      if (msg.type === 'plan_updated') {
+        renderPlan(msg.plan || null);
+      } else if (msg.type === 'plan_export_done' && (msg.action === 'copy' || msg.action === 'download')) {
+        showExportDone(msg.action);
       }
     });
 
@@ -333,7 +461,7 @@ export class PlanViewProvider implements vscode.WebviewViewProvider {
     vscode.postMessage({ type: 'webview_ready' });
 
     function renderPlan(plan) {
-      if (!plan || !plan.title) {
+      if (!plan || !String(plan.title || '').trim()) {
         app.innerHTML = '<div class="empty-state">No active plan in this session.<br>Plans generated with <code>write_plan</code> will display live progress here.</div>';
         return;
       }
@@ -342,7 +470,7 @@ export class PlanViewProvider implements vscode.WebviewViewProvider {
       var questionsHtml = '';
       if (plan.questions && plan.questions.length > 0) {
         questionsHtml = '<div style="margin-top:10px; font-weight:600; font-size:11px; color:var(--pending-fg);">OPEN QUESTIONS</div><ul class="plan-questions">' +
-          plan.questions.map(function(q) { return '<li>' + escapeHtml(q) + '</li>'; }).join('') +
+          plan.questions.map(function(q) { return '<li>' + escapeHtml(itemText(q)) + '</li>'; }).join('') +
           '</ul>';
       }
 
@@ -370,7 +498,7 @@ export class PlanViewProvider implements vscode.WebviewViewProvider {
             } else {
               iconHtml = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2"><circle cx="12" cy="12" r="8"></circle></svg>';
             }
-            var text = step.title || step.text || String(step);
+            var text = itemText(step);
             return '<li class="step-item ' + stepClass + '">' +
               '<span class="step-icon">' + iconHtml + '</span>' +
               '<span class="step-text">' + escapeHtml(text) + '</span>' +
@@ -401,9 +529,14 @@ export class PlanViewProvider implements vscode.WebviewViewProvider {
         approvalHtml = '<div class="plan-decided" style="color:var(--failed-fg);"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="margin-right:4px;vertical-align:-1px;"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>Plan rejected — waiting for revision.</div>';
       }
 
-      var html = '<div class="plan-header">' +
+      var html = '<div id="plan-export-status" class="sr-only" role="status" aria-live="polite"></div>' +
+        '<div class="plan-header">' +
         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>' +
-        '<span>' + escapeHtml(plan.title) + '</span>' +
+        '<span class="plan-title">' + escapeHtml(plan.title) + '</span>' +
+        '<span class="plan-actions">' +
+          '<button type="button" class="plan-action-btn" data-action="copy-plan" title="Copy as Markdown" aria-label="Copy plan as Markdown">' + COPY_ICON + '</button>' +
+          '<button type="button" class="plan-action-btn" data-action="download-plan" title="Download as Markdown" aria-label="Download plan as Markdown">' + DOWNLOAD_ICON + '</button>' +
+        '</span>' +
       '</div>' +
       '<span class="status-badge status-' + escapeHtml(status) + '">' + escapeHtml(status) + '</span>' +
       stepsHtml +
@@ -508,8 +641,23 @@ export class PlanViewProvider implements vscode.WebviewViewProvider {
       const action = target.getAttribute('data-action');
       if (action === 'decide-plan') {
         decidePlan(target.getAttribute('data-approved') === 'true');
+      } else if (action === 'copy-plan') {
+        vscode.postMessage({ type: 'copy_plan_markdown' });
+      } else if (action === 'download-plan') {
+        vscode.postMessage({ type: 'download_plan' });
       }
     });
+
+    function itemText(value) {
+      if (value && typeof value === 'object') {
+        var candidates = [value.title, value.text, value.question];
+        for (var i = 0; i < candidates.length; i++) {
+          if (typeof candidates[i] === 'string' && candidates[i].trim()) return candidates[i];
+        }
+        return '';
+      }
+      return value === null || value === undefined ? '' : String(value);
+    }
 
     function escapeHtml(str) {
       if (!str) return '';
