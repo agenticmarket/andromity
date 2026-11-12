@@ -22,6 +22,10 @@ export async function warnIfGitMissing(client: SystemInfoClient | null | undefin
   }
   if (warned || !info || typeof info !== "object" || (info as { git_available?: unknown }).git_available !== false) return;
   warned = true;
-  const choice = await vscode.window.showWarningMessage(MISSING_GIT_MESSAGE, DOWNLOAD);
-  if (choice === DOWNLOAD) void vscode.env.openExternal(vscode.Uri.parse(GIT_DOWNLOAD_URL));
+  try {
+    const choice = await vscode.window.showWarningMessage(MISSING_GIT_MESSAGE, DOWNLOAD);
+    if (choice === DOWNLOAD) await vscode.env.openExternal(vscode.Uri.parse(GIT_DOWNLOAD_URL));
+  } catch {
+    return;
+  }
 }

@@ -3,6 +3,9 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional, List, Union, TYPE_CHECKING
 
@@ -17,33 +20,71 @@ CHECKED_OUT_SNAPSHOT_REF = "refs/andromity/snapshots"
 GIT_MISSING = ("Git is not installed or not on PATH. Andromity still edits files, but undo snapshots, "
                "Changes Review, receipt diffs and pull requests need Git. Install it from "
                "https://git-scm.com/downloads, then restart Andromity.")
-_git_state: dict = {"found": False, "unusable": False}
+MISSING_GIT_RECHECK_S = 30.0
+_git_lock = threading.Lock()
+_git_state: dict = {"module": None, "missing_since": None}
+
+
+def _start_gitpython():
+    """Andromity's own git calls run "git" from PATH, so Git counts only when that program is there
+    and GitPython can start it too."""
+    if shutil.which("git") is None:
+        return None
+    try:
+        loaded = sys.modules.get("git")
+        if loaded is not None and hasattr(loaded, "refresh"):
+            loaded.refresh()
+        import git
+    except Exception:
+        log.warning("GitPython could not start the git program")
+        return None
+    if not getattr(git, "GIT_OK", True):
+        log.warning("GitPython could not start the git program")
+        return None
+    return git
+
+
+def _gitpython():
+    """The GitPython module, or None when Git is missing or GitPython cannot start it.
+    A working Git is remembered; a missing one is checked again after MISSING_GIT_RECHECK_S."""
+    module = _git_state["module"]
+    if module is not None:
+        return module
+    with _git_lock:
+        if _git_state["module"] is not None:
+            return _git_state["module"]
+        missing_since = _git_state["missing_since"]
+        if missing_since is not None and time.monotonic() - missing_since < MISSING_GIT_RECHECK_S:
+            return None
+        module = _start_gitpython()
+        _git_state["module"] = module
+        _git_state["missing_since"] = None if module is not None else time.monotonic()
+        return module
 
 
 def git_available() -> bool:
-    """True when a git program is on PATH (or set by GIT_PYTHON_GIT_EXECUTABLE) and GitPython could start it."""
-    if _git_state["unusable"]:
-        return False
-    if not _git_state["found"]:
-        _git_state["found"] = shutil.which(os.environ.get("GIT_PYTHON_GIT_EXECUTABLE") or "git") is not None
-    return _git_state["found"]
+    """True when a git program is on PATH and GitPython can start it."""
+    return _gitpython() is not None
+
+
+def git_known_missing() -> bool:
+    """True when the last check found no usable Git; never starts a new check."""
+    return _git_state["module"] is None and _git_state["missing_since"] is not None
+
+
+def git_went_missing() -> None:
+    """Forget a working Git after a git command could not be found."""
+    with _git_lock:
+        _git_state["module"] = None
+        _git_state["missing_since"] = time.monotonic()
+
+
+def is_git_not_found(error: BaseException) -> bool:
+    return type(error).__name__ == "GitCommandNotFound"
 
 
 def without_repository(reason: str) -> str:
     return reason if git_available() else GIT_MISSING
-
-
-def _gitpython():
-    """The GitPython module, or None when Git is missing or GitPython cannot start it."""
-    if not git_available():
-        return None
-    try:
-        import git
-    except ImportError:
-        _git_state["unusable"] = True
-        log.warning("GitPython could not start the git program")
-        return None
-    return git
 
 
 def snapshot_branch_checked_out(repo: "Repo") -> bool:

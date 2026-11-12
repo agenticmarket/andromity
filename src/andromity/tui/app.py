@@ -2667,7 +2667,10 @@ Your output must be:
                 bar, keep_draft = None, False
 
             short = undone_prompt[:60] + ("…" if len(undone_prompt) > 60 else "")
-            file_note = "[green]✓ Files reverted[/] " if files_reverted else "[yellow]⚠ File revert unavailable (no git repo)[/] "
+            from andromity.core.git_ops import git_known_missing
+            file_note = ("[green]✓ Files reverted[/] " if files_reverted
+                         else "[yellow]⚠ File revert unavailable (Git is not installed)[/] " if git_known_missing()
+                         else "[yellow]⚠ File revert unavailable (no git repo)[/] ")
             prompt_note = "[cyan]Your draft was kept[/]" if keep_draft else "[cyan]Prompt restored to input[/]"
             chat.add_system_message(
                 f"[bold green]↩ Undone:[/] \"{escape(short)}\"\n"
