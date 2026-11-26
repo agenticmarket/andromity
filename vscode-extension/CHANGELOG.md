@@ -2,6 +2,15 @@
 
 All notable changes to the "andromity" extension will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Your week with Andromity.** A card on the chat's home view, under Recent Sessions, shows your last seven days from turn receipts: files changed, lines added and removed, tests that ended green, agent time, plans approved, risky commands stopped and your biggest task. It then slides to an activity map that matches the Usage tab. Nothing is guessed: code writes the numbers from Andromity's own records. A test only counts as green when the command's exit status is the test's own, and agent time counts parallel sessions once. New people see "Your first week starts here".
+- **Share my week.** Save or copy a numbers-only image in square, X or Story size; the square and Story images add your 18-week activity grid. Add project names only if you tick the box. The Usage tab offers the same image as **This week's work** and loads fresh numbers each time it opens.
+- **Saving a share image checks the whole PNG.** The Usage tab and the home card save only a complete, well-formed PNG of a bounded size; anything else is refused before the save dialog opens.
+- **Turn it off.** **Hide** on the card, or the weekly card switch under Personalisation (`andromity.home.weekCard`). When it is off, nothing is read to build the card.
+- **"Do you like this card?"** Thumbs up or down with an optional note and Don't ask again. Answers are sent anonymously and only when you click, never in air-gap mode. Usage telemetry counts the card by fixed feature names (see TELEMETRY.md).
+
 ## [0.2.27] — 2026-11-11
 
 ### Added

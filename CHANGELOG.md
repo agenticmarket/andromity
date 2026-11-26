@@ -4,6 +4,10 @@ All notable changes to Andromity are tracked here. We follow semantic versioning
 
 ## [Unreleased]
 
+### Added
+- **"Your week with Andromity" on the chat's home view (VS Code).** A card under Recent Sessions sums the last seven days from turn receipts, written by code and never by the model: files changed and lines added and removed, tests that ended green, agent time, plans you approved, risky commands that were stopped, sensitive files kept private, and your biggest task. A test run counts as green only when the command's exit status is the test's own (`pytest || true` or `pytest | tee log` is "result unknown"), agent time counts work in parallel sessions once, and a sensitive file counts once however often it was asked for. Titles are shown with secrets masked. After a few seconds it slides to an activity map with the same squares and colours as the Usage tab. New people see "Your first week starts here" on a single small slide instead of zeros. **Share my week** makes a numbers-only image (square, X or Story sizes) to save or copy; project names appear only if you tick the box. The Usage tab gets the same image as a new card, **This week's work**. The card can be hidden with **Hide** or under Personalisation (`andromity.home.weekCard`), and when it is off nothing is read to build it. A quiet "Do you like this card?" question is sent only when you click, never in air-gap mode.
+- **`usage.week` engine call.** Returns the last seven days (local time) of receipt-based totals and 18 weeks of daily activity. It reads only stored sessions, runs off the event loop, is cached until a session changes, and is bounded in sessions, turns and time. A result cut short by a bound or a failed read says so (`truncated`) and is not cached.
+
 ### Fixed
 - **The GitHub Action's description no longer promises coding tasks.** It reviews pull requests; task mode only replies that tasks aren't supported.
 - **A failed review no longer posts the provider's raw error.** The comment names the cause (key not accepted, unknown model, rate limit, out of credits, diff too large for the model, provider unreachable) with what to do, and links to the run's log.

@@ -877,6 +877,11 @@
           "default": true,
           "description": "Enable or disable the animated mascot companion (Andro-Pet) in the chat sidebar."
         },
+        "andromity.home.weekCard": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show \"Your week with Andromity\" and the activity map on the chat's home view. The numbers come from turn receipts that code writes from Andromity's own records. When this is off, nothing is read to build the card."
+        },
         "andromity.wallpaper.enabled": {
           "type": "boolean",
           "default": false,

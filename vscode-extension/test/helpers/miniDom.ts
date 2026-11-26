@@ -61,6 +61,24 @@ export class MiniElement extends MiniNode {
   get title(): string { return this.getAttribute("title") || ""; }
   set title(v: string) { this.setAttribute("title", v); }
   get className(): string { return this.getAttribute("class") || ""; }
+  set className(value: string) { this.setAttribute("class", value); }
+  get firstChild(): MiniNode | null { return this.children[0] ?? null; }
+  appendChild<T extends MiniNode>(child: T): T {
+    if (child.parent) child.parent.children = child.parent.children.filter((c) => c !== child);
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+  removeChild<T extends MiniNode>(child: T): T {
+    this.children = this.children.filter((c) => c !== child);
+    child.parent = null;
+    return child;
+  }
+  contains(node: MiniNode | null): boolean {
+    for (let at: MiniNode | null = node; at; at = at.parent) if (at === this) return true;
+    return false;
+  }
+  focus() { this.ownerDocument.activeElement = this; }
   get classList() {
     const el = this;
     const list = () => el.className.split(/\s+/).filter(Boolean);
@@ -260,6 +278,7 @@ export class MiniDocument {
   querySelector(s: string) { return this.body.querySelector(s); }
   querySelectorAll(s: string) { return this.body.querySelectorAll(s); }
   createElement(tag: string) { return new MiniElement(tag, this); }
+  createTextNode(text: string) { return new MiniText(String(text)); }
 }
 
 export class MiniWindow {
