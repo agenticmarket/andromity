@@ -22,6 +22,7 @@ from andromity.core.images import STORED_IMAGE_NAME, prompt_images, stored_image
 from andromity.core.session_context import background_context as _background_context, message_text as _message_text, \
     prompt_as_written, shorten as _shorten
 from andromity.core.tools import collab_action
+from andromity.core.security import classify_allowed_command
 from andromity.config import config, get_config_dir
 from andromity.core.agent import Agent, note_images_skipped, only_unreadable_images
 
@@ -2593,6 +2594,10 @@ class JsonRpcHandler:
             "pinned_models": config.get_pinned_models(),
             "allowed_commands": self._configured_strings("allowed_commands"),
             "allowed_domains": self._configured_strings("allowed_domains"),
+            "allowed_command_info": [
+                {"value": value, **classify_allowed_command(value)}
+                for value in self._configured_strings("allowed_commands")
+            ],
         }
 
     @staticmethod

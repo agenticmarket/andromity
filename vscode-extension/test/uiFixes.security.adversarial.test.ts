@@ -265,7 +265,7 @@ describe("Security tab: a list that cannot be read is never overwritten", () => 
 });
 
 const source = readFileSync("src/panels/SettingsPanel.ts", "utf8");
-const renderSource = source.slice(source.indexOf("    function renderRememberedApprovals() {"), source.indexOf("    function renderTrust() {"));
+const renderSource = source.slice(source.indexOf("    const approvalsView = "), source.indexOf("    function renderTrust() {"));
 const escapeSource = source.slice(source.indexOf("    function escapeHtml(str) {"), source.indexOf("    function formatTokens(n) {"));
 
 function renderList(currentConfig: unknown) {
@@ -280,10 +280,10 @@ function renderList(currentConfig: unknown) {
 describe("Security tab: the rendered list", () => {
   it("renders from the engine's top-level lists, with counts and a button per entry", () => {
     const r = renderList({ allowed_commands: ["npm test", "git status"], allowed_domains: ["docs.python.org"] });
-    assert.deepEqual(r.values("command"), ["npm test", "git status"]);
+    assert.deepEqual(r.values("command").sort(), ["git status", "npm test"]);
     assert.deepEqual(r.values("domain"), ["docs.python.org"]);
-    assert.match(r.list.textContent, /Commands \(2\)/);
-    assert.match(r.list.textContent, /Web domains \(1\)/);
+    assert.match(r.list.textContent, /Commands2/);
+    assert.match(r.list.textContent, /Domains1/);
   });
 
   it("says None, not an error, for empty or absent lists, and never throws on odd config values", () => {
@@ -291,7 +291,7 @@ describe("Security tab: the rendered list", () => {
       { allowed_commands: { length: 1, 0: "x" } }, { allowed_commands: 5 }, 5, "text", []]) {
       const r = renderList(config);
       assert.equal(r.buttons.length, 0, JSON.stringify(config));
-      assert.match(r.list.textContent, /None/);
+      assert.match(r.list.textContent, /Nothing is allowed yet/);
     }
   });
 
@@ -303,8 +303,8 @@ describe("Security tab: the rendered list", () => {
     ];
     const r = renderList({ allowed_commands: hostile, allowed_domains: hostile });
     assert.deepEqual(dangerousNodes(r.doc), []);
-    assert.deepEqual(r.values("command"), hostile, "each button carries exactly its entry");
-    assert.deepEqual(r.values("domain"), hostile);
+    assert.deepEqual(r.values("command").sort(), [...hostile].sort(), "each button carries exactly its entry");
+    assert.deepEqual(r.values("domain").sort(), [...hostile].sort());
     assert.equal(r.buttons.length, hostile.length * 2, "no extra button was injected");
     for (const b of r.buttons) {
       assert.equal(b.getAttribute("data-action"), "forget-approval");
