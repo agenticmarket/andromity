@@ -59,6 +59,10 @@ Events that can't be sent right away wait in `.telemetry_outbox.json` in the con
 
 **Pull Requests and Issues** sends `feature_use` names starting with `prv_`: `prv_opened`, `prv_tab_issues`, `prv_filter_foryou`, `prv_filter_all`, `prv_filter_assigned`, `prv_sort`, `prv_load_more`, `prv_open_item`, `prv_files`, `prv_open_github`, `prv_review`, `prv_ask`, `prv_tip_shown` and `prv_tip_opened` (the one-time tip that points at the view), and on failure `prv_fail_` followed by one of `signedout`, `notfound`, `sso`, `oauth`, `ratelimit`, `offline`, `error`, `nogit`, `norepo`, `noremote`, `otherhost`, `airgap`, `review` or `ask`. None carries a repository, number, title, author, question or error text.
 
+### Repository prompt
+
+When a trusted folder has no Git repository, VS Code offers once to create one. It sends `repo_prompt_shown`, `repo_prompt_created` and `repo_prompt_declined`, never the folder path or any error text.
+
 ### Turn receipts
 
 Receipts send `feature_use` names starting with `receipt_`, so we can see whether people notice and use them: `receipt_line_shown` (a receipt line appeared under an answer, once per session), `receipt_opened`, `receipt_opened_cmd` (opened with the **Andromity: Show Turn Receipt** command as well as counted in `receipt_opened`), `receipt_copy_text`, `receipt_copy_markdown`, `receipt_export_json` and `receipt_open_file`. Copying, saving and opening a file are counted only when they succeed. They also record that the "Was this receipt useful?" question was shown (`receipt_rating_shown`) and that someone chose **Don't ask again** (`receipt_rating_off`). Whether anyone answered, and which way, is not sent as usage telemetry: it is only in the answers stored apart from your telemetry ID (see below). None of these names carries receipt contents, file names, commands, an answer or a note.

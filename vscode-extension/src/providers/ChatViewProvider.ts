@@ -24,6 +24,7 @@ import { ChangesReviewPanel } from "../panels/ChangesReviewPanel.js";
 import type { TurnRef } from "../panels/pullRequestController.js";
 import { warnIfOnSnapshotBranch } from "../integrations/snapshotBranchWarning.js";
 import { warnIfGitMissing } from "../integrations/missingGitWarning.js";
+import { offerRepository } from "../integrations/missingRepositoryPrompt.js";
 import { reviewTargetFromLabel, type ReviewHost, type ReviewTarget } from "../integrations/pullRequest/reviewPullRequest.js";
 import { PythonBridge } from "../server/PythonBridge.js";
 import { RpcClient } from "../server/RpcClient.js";
@@ -1644,6 +1645,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     bind("agent/queueChanged", (params: unknown) => this._postToWebview({ type: "queue_state", ...(params as object), supported: true }));
     bind("agent/inputApplied", (params: unknown) => this._postToWebview({ type: "input_applied", ...(params as object) }));
     bind("agent/imagesSkipped", (params: unknown) => this._postToWebview({ type: "images_skipped", ...(params as object) }));
+    bind("git/noRepository", (params: unknown) => {
+      const projectPath = params && typeof params === "object" ? (params as { project_path?: unknown }).project_path : undefined;
+      void offerRepository(client, projectPath, this._context?.workspaceState);
+    });
     bind("agent/started", (params: any) => {
       const sid = params?.session_id || this._currentSessionId;
       if (sid) {
