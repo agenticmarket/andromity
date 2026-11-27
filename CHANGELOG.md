@@ -13,7 +13,7 @@ All notable changes to Andromity are tracked here. We follow semantic versioning
 
 ### Changed
 - **Andromity no longer creates a Git repository on its own.** Before, the first turn in a trusted folder without one ran `git init`, wrote a `.gitignore` and committed every file. Now it asks first (see above); until then undo restores the conversation but not files.
-- **`.andromity/` is kept out of Git without touching your `.gitignore`.** In a folder that has a repository, Andromity adds `.andromity/` to the repository's own `.git/info/exclude`, which is never committed.
+- **`.andromity/` is kept out of Git without touching your `.gitignore`.** In a folder that has a repository, Andromity adds `.andromity/` to the repository's own `.git/info/exclude`, which is never committed, and undo snapshots never include it.
 - **Installing a package the model names asks first.** An allowed `npm install`, `pip install`, `uv add` or similar runs as written; adding a package name to it asks, because installing runs the package's scripts.
 
 ### Fixed
