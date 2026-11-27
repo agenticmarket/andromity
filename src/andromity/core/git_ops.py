@@ -842,15 +842,29 @@ def _exclude_locally(project_path: Path, pattern: str) -> None:
         log.debug("Could not add %s to the repository's info/exclude", pattern)
 
 
+# Opening a repository with GitPython ends in two full garbage collections on Windows, and every
+# Session built for a project lands here, so each project is set up once per process.
+_excluded_projects: set = set()
+
+
+def _has_git_entry(path: Path) -> bool:
+    return any(os.path.lexists(folder / ".git") for folder in (path, *path.parents))
+
+
 def ensure_clean_project_andromity(project_path: str) -> None:
     """Keep .andromity/ out of Git through the repository's info/exclude, and give .andromity
     its own .gitignore so transient logs and cron outputs never reach a commit."""
     try:
         from andromity.config import config
         p = Path(project_path).resolve()
-        if not p.is_dir() or not config.is_trusted(str(p)) or not has_repository(p):
+        if not p.is_dir() or not config.is_trusted(str(p)):
             return
-        _exclude_locally(p, ".andromity/")
+        key = os.path.normcase(str(p))
+        if key not in _excluded_projects:
+            if not _has_git_entry(p) or not has_repository(p):
+                return
+            _exclude_locally(p, ".andromity/")
+            _excluded_projects.add(key)
 
         # 2. If .andromity exists, ensure internal .gitignore ignores temporary runtime artifacts
         andromity_dir = p / ".andromity"
