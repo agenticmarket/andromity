@@ -82,10 +82,6 @@ export class MiniElement extends MiniNode {
     return child;
   }
   get parentNode(): MiniElement | null { return this.parent; }
-  contains(node: MiniNode | null): boolean {
-    for (let at: MiniNode | null = node; at; at = at.parent) if (at === this) return true;
-    return false;
-  }
   focus() { this.ownerDocument.activeElement = this; }
   get classList() {
     const el = this;

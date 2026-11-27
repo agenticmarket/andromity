@@ -1,5 +1,5 @@
 // Independent adversarial tests for the home view's tab card (Recent, This week, Activity). Every expectation is taken from
-// TELEMETRY.md, the [Unreleased] changelog entries, package.json and the Personalisation text, not from the code. A
+// TELEMETRY.md, the newest changelog section, package.json and the Personalisation text, not from the code. A
 // failing test here is a finding; none of them was written to pass.
 import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -1124,7 +1124,7 @@ describe("documents agree with each other", () => {
   it("the button, setting and tab names used in the docs exist on the page", () => {
     const html = getWeekCardHtml();
     for (const label of ["Hide stats", ">Recent<", ">This week<", ">Activity<"]) assert.ok(html.includes(label), label);
-    const changelog = read("CHANGELOG.md").split("## [Unreleased]")[1].split("\n## [")[0];
+    const changelog = read("CHANGELOG.md").split("\n## [")[1];
     for (const label of ["**Hide stats**", "**This week**", "**Activity**", "andromity.home.weekCard"]) assert.ok(changelog.includes(label), label);
     const pkg = JSON.parse(ext("package.json")).contributes.configuration.properties["andromity.home.weekCard"];
     assert.match(pkg.description, /This week and Activity/);
