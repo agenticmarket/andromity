@@ -118,3 +118,26 @@ def test_a_folder_without_git_is_never_opened_with_gitpython(tmp_path, monkeypat
 
     assert opened == []
     assert not (project_dir / ".git").exists()
+
+
+def test_snapshots_never_hold_andromity_files_even_when_git_does_not_ignore_them(tmp_path):
+    from andromity.core.git_ops import create_pre_edit_snapshot
+
+    project_dir = tmp_path / "snap_proj"
+    project_dir.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q"], cwd=project_dir, check=True, capture_output=True)
+    (project_dir / "a.txt").write_text("a\n")
+    subprocess.run([*git, "add", "-A"], cwd=project_dir, check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-qm", "one"], cwd=project_dir, check=True, capture_output=True)
+    for relative in (".andromity/memory.md", "sub/.andromity/run.json", "new.txt"):
+        target = project_dir / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x\n")
+
+    snapshot = create_pre_edit_snapshot(project_dir)
+
+    names = subprocess.run(["git", "ls-tree", "-r", "--name-only", snapshot], cwd=project_dir, check=True,
+                           capture_output=True, text=True).stdout.split()
+    assert "new.txt" in names and "a.txt" in names
+    assert not [name for name in names if ".andromity" in name.split("/")], names
