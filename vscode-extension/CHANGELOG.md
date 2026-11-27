@@ -2,14 +2,30 @@
 
 All notable changes to the "andromity" extension will be documented in this file.
 
-## [Unreleased]
+## [0.2.28] — 2026-11-27
 
 ### Added
 - **Your week with Andromity.** Recent Sessions, **This week** and **Activity** are tabs in one card on the chat's home view. It opens on Recent, and on This week only on the first view of a day with new results. This week shows your last seven days from turn receipts: files changed, lines added and removed, tests that ended green, agent time, plans approved, risky commands stopped and your biggest task. When it opens on This week, it moves to the Activity map (matching the Usage tab) once. Nothing is guessed: code writes the numbers from Andromity's own records. A test only counts as green when the command's exit status is the test's own, and agent time counts parallel sessions once. A week without file changes says so instead of showing zeros, and new people see "Your first week starts here".
 - **Share my week.** Save or copy a numbers-only image in square, X or Story size; the square and Story images add your 18-week activity grid. Add project names only if you tick the box. The Usage tab offers the same image as **This week's work** and loads fresh numbers each time it opens.
-- **Saving a share image checks the whole PNG.** The Usage tab and the home card save only a complete, well-formed PNG of a bounded size; anything else is refused before the save dialog opens.
 - **Turn it off.** **Hide stats** on the card, or the switch under Personalisation (`andromity.home.weekCard`). Recent Sessions then shows on its own, and nothing is read to build the stats.
 - **"Do you like this card?"** Thumbs up or down with an optional note and Don't ask again. Answers are sent anonymously and only when you click, never in air-gap mode. Usage telemetry counts the card by fixed feature names (see TELEMETRY.md).
+- **Plan as Markdown.** Copy the plan or download it as a `.md` file from the Plan tab's header.
+- **Create a repository when you choose to.** When a trusted folder has no Git repository, Andromity offers once to create one so undo can restore files.
+- **Allowed commands by risk.** Trust & Security labels each always-allowed command (runs code, project scripts, may change files, read-only, never auto-runs), groups them by tool or risk, filters them, and removes a group after a confirm click.
+
+### Changed
+- **No Git repository is created without asking.** Andromity used to run `git init` and commit every file in a folder without one; now it offers first. `.andromity/` is kept out of Git through `.git/info/exclude`, so your `.gitignore` is never edited.
+- **Installing a package the model names asks first**, even when the install command itself is allowed.
+
+### Fixed
+- **Editing works without Git.** Files can be written and edited with no `git` installed; a one-time warning offers **Download Git**.
+- **No freeze listing changed files in large workspaces.**
+
+### Security
+- **Allowed commands that run other programs need the exact text**, including interpreters, wrappers, PowerShell cmdlets, package runners and `npm exec`-style sub-commands in any spelling.
+- **Arguments can't reach secrets or leave the project** through `git show HEAD:.env`, PowerShell drives, `-Path:` values or comma lists, recursive search, hidden-file search, abbreviated git and npm options, or another control file given to a runner.
+- **A repository Andromity creates leaves secrets out of its first commit.**
+- **Saving a share image checks the whole PNG.** The Usage tab and the home card save only a complete, well-formed PNG of a bounded size; anything else is refused before the save dialog opens.
 
 ## [0.2.27] — 2026-11-11
 
