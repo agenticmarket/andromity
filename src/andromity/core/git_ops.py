@@ -568,14 +568,16 @@ def create_pre_edit_snapshot(
                     except (ValueError, Exception):
                         continue
                 if rel_targets:
-                    repo.git.execute([*git, "add", "-A", "--"] + [":(literal)" + name for name in rel_targets], env=env)
+                    repo.git.execute([*git, "add", "-A", "--", *(":(literal)" + name for name in rel_targets),
+                                      _NOT_ANDROMITY], env=env)
             else:
                 # A workspace can be a subfolder of a larger repository.
                 if scope != work_dir.resolve():
                     repo.git.execute([*git, "read-tree", head_commit], env=env)
-                    repo.git.execute([*git, "add", "-A", "--", ":(literal)" + scope.relative_to(work_dir.resolve()).as_posix()], env=env)
+                    repo.git.execute([*git, "add", "-A", "--", ":(literal)" + scope.relative_to(work_dir.resolve()).as_posix(),
+                                      _NOT_ANDROMITY], env=env)
                 else:
-                    repo.git.execute([*git, "add", "-A"], env=env)
+                    repo.git.execute([*git, "add", "-A", "--", ".", _NOT_ANDROMITY], env=env)
             # Write the tree from the temp index.
             tree_hash = repo.git.execute([*git, "write-tree"], env=env).strip()
         finally:
@@ -647,13 +649,21 @@ def status_entries(repo: "Repo") -> list[dict]:
     return entries
 
 
+# Andromity's own folder is never part of a snapshot or a restore, whatever the ignore files say.
+_NOT_ANDROMITY = ":(exclude,glob)**/.andromity/**"
+
+
+def _andromity_owned(path: str) -> bool:
+    return ".andromity" in path.replace("\\", "/").split("/")[:-1]
+
+
 def restore_snapshot(repo: "Repo", commit_hash: str, files: Optional[List[str]] = None) -> bool:
     """Restore worktree files only; preserve HEAD and the user's staging area."""
     try:
         commit = repo.commit(commit_hash)
         if files is None:
             # Compatibility for explicit full restores. Session undo passes recorded paths.
-            current = [entry["path"] for entry in status_entries(repo)]
+            current = [entry["path"] for entry in status_entries(repo) if not _andromity_owned(entry["path"])]
             snapshot = repo.git.ls_tree("-rz", "--name-only", commit.hexsha).split("\0")
             files = list(dict.fromkeys([*current, *(name for name in snapshot if name)]))
         paths = [repository_path(repo, name)[1] for name in files]
