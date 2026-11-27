@@ -1,12 +1,51 @@
 // Runs the home card's real page script (and the shared share-canvas script) in Node, on the card's real markup,
-// with a manual clock so auto-advance, hover pauses and reduced motion can be tested without waiting.
+// with a manual clock so the automatic move, hover pauses and reduced motion can be tested without waiting. The
+// Recent Sessions section sits before the card as it does on the chat page, and recent() fills it with the chat
+// page's own renderer.
 import * as vm from "node:vm";
 import { MiniDocument, MiniElement, MiniEvent, MiniText } from "./miniDom.js";
 import { getWeekCardHtml, getWeekShareDialogHtml } from "../../src/providers/weekCard/weekCardHtml.js";
 import { getShareCanvasScript } from "../../src/shareImage/shareCanvasScript.js";
 import { getWeekCardScript } from "../../src/providers/weekCard/weekCardScript.js";
+import { getChatClientScript } from "../../src/providers/chatview/chatClientScript.js";
+import { getPromptDisplayScript } from "../../src/providers/promptDisplay.js";
 
 export const PNG_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+export type WeekTab = "recent" | "week" | "activity";
+export const WEEK_TAB_NAMES: readonly WeekTab[] = ["recent", "week", "activity"];
+export const WEEK_PANE_IDS: Record<WeekTab, string> = { recent: "week-pane-recent", week: "week-slide-week", activity: "week-slide-activity" };
+
+const RECENT_SECTION_HTML = `<div class="recent-sessions-section" id="recent-sessions-section" style="display:flex;">
+  <div class="recent-sessions-header"><span class="recent-header-label">Recent Sessions</span></div>
+  <div class="recent-sessions-list" id="recent-sessions-list" aria-busy="true">
+    <div class="recent-session-card skeleton skeleton-card"></div>
+    <div class="recent-session-card skeleton skeleton-card"></div>
+    <div class="recent-session-card skeleton skeleton-card"></div>
+  </div>
+</div>`;
+
+/** The chat page's own Recent Sessions code, cut out of the real script so the card is tested against what fills the list. */
+let recentCode: string | undefined;
+function chatRecentSessionsCode(): string {
+  if (recentCode) return recentCode;
+  const chat = getChatClientScript("icon.svg", { currentSessionId: "", currentModel: "", currentProvider: "", currentMode: "safe", currentProfile: "builder", currentReasoning: "auto" } as never);
+  const between = (from: string, to: string) => {
+    const at = chat.indexOf(from);
+    const stop = chat.indexOf(to, at);
+    if (at < 0 || stop < 0) throw new Error("the chat page's Recent Sessions code moved (" + from + "): update test/helpers/weekCardPage.ts");
+    return chat.slice(at, stop);
+  };
+  recentCode = [
+    "const recentSessionsSection = document.getElementById('recent-sessions-section');",
+    "const recentSessionsList = document.getElementById('recent-sessions-list');",
+    "const currentSessionId = '';",
+    getPromptDisplayScript(),
+    between("function escapeHtml(", "function isImageDataUri("),
+    between("function formatDateBadge(", "let activeSessionFilter"),
+  ].join("\n");
+  return recentCode;
+}
 
 export interface WeekPageOptions {
   reducedMotion?: boolean;
@@ -29,7 +68,7 @@ export function weekFixture(overrides: Record<string, unknown> = {}) {
 
 export function bootWeekPage(options: WeekPageOptions = {}) {
   const doc = new MiniDocument(
-    `<div id="zero-state"><div id="ready-hero-section">${getWeekCardHtml()}</div></div>${getWeekShareDialogHtml("data:image/png;base64,iVBORw0KGgo=")}`);
+    `<div id="zero-state"><div id="ready-hero-section">${RECENT_SECTION_HTML}${getWeekCardHtml()}</div></div>${getWeekShareDialogHtml("data:image/png;base64,iVBORw0KGgo=")}`);
   const sent: any[] = [];
   const drawn: string[] = [];
   const copied: unknown[] = [];
@@ -92,6 +131,7 @@ export function bootWeekPage(options: WeekPageOptions = {}) {
   };
   const context = vm.createContext(sandbox);
   vm.runInContext("const vscode = acquireVsCodeApi();\n" + getShareCanvasScript() + "\n" + getWeekCardScript(), context);
+  vm.runInContext(chatRecentSessionsCode(), context);
 
   const logo = doc.getElementById("week-brand-logo") as any;
   logo.complete = true;
@@ -110,13 +150,32 @@ export function bootWeekPage(options: WeekPageOptions = {}) {
     click(id: string) { el(id).dispatchEvent(new MiniEvent("click")); },
     key(id: string, key: string) { const event = new MiniEvent("keydown", { key }); el(id).dispatchEvent(event); return event; },
     sentOf(type: string) { return sent.filter((message) => message.type === type); },
-    slide: () => (el("week-slide-week").classList.contains("is-active") ? 0 : 1),
+    /** The tab the person is on, from what assistive technology is told. */
+    tab: (): WeekTab | "" => WEEK_TAB_NAMES.find((name) => el("week-tab-" + name).getAttribute("aria-selected") === "true") ?? "",
+    /** The tabs that can be reached: shown, not hidden. */
+    tabs: (): WeekTab[] => WEEK_TAB_NAMES.filter((name) => !el("week-tab-" + name).hidden),
+    /** The panels that are showing. */
+    panes: (): WeekTab[] => WEEK_TAB_NAMES.filter((name) => !el(WEEK_PANE_IDS[name]).hidden),
     text: (id: string) => el(id).textContent,
     card: () => el("week-card"),
-    /** The card the way a person sees it: on, the engine's numbers delivered. */
-    showWeek(week: Record<string, unknown> = weekFixture(), feedback = "none") {
+    /** The card the way a person sees it: on, the engine's numbers delivered. The host's `open` answer defaults to
+     *  This week, the first view of a day with new results. */
+    showWeek(week: Record<string, unknown> = weekFixture(), feedback = "none", open: "week" | "recent" | null = "week") {
       pageApi.post({ type: "week_card_config", enabled: true });
-      pageApi.post({ type: "week_card_data", ok: true, week, feedback });
+      pageApi.post({ type: "week_card_data", ok: true, week, feedback, ...(open ? { open } : {}) });
+    },
+    /** Recent Sessions filled by the chat page's own renderer with `sessions` (or that many plain past sessions with messages); 0 empties it. */
+    recent(sessions: number | Array<Record<string, unknown>>) {
+      if (typeof sessions === "number") sessions = Array.from({ length: sessions }, (_, at) => ({ id: "session-" + at, name: "Task " + at, message_count: 4, model: "vendor/some-model" }));
+      vm.runInContext("renderHomeRecentSessions(JSON.parse(" + JSON.stringify(JSON.stringify(sessions)) + "))", context);
+    },
+    /** Where the Recent Sessions section is: in the card's first panel, directly before the card, or somewhere else. */
+    recentHome(): "panel" | "before-card" | "elsewhere" {
+      const section = el("recent-sessions-section");
+      const card = el("week-card");
+      if (section.parentNode === el("week-pane-recent")) return "panel";
+      const siblings = card.parentNode?.children ?? [];
+      return section.parentNode === card.parentNode && siblings.indexOf(section) === siblings.indexOf(card) - 1 ? "before-card" : "elsewhere";
     },
     fireDocument(type: string) { for (const listener of documentListeners[type] || []) listener({}); },
   };

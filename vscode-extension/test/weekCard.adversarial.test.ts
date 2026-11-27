@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pngBuffer, pngChunk } from "./helpers/pngFixture.js";
+import { getWeekCardScript } from "../src/providers/weekCard/weekCardScript.js";
+import { getChatClientScript } from "../src/providers/chatview/chatClientScript.js";
 
 const globalSettings = new Map<string, unknown>();
 const workspaceSettings = new Map<string, unknown>();
@@ -49,6 +51,7 @@ const { WeekCardController, WEEK_CARD_MESSAGES } = require("../src/providers/wee
 const { readWeek } = require("../src/providers/weekCard/weekData.js");
 const { setFeatureUsageClient, setFeatureUsageGate, featureName } = require("../src/telemetry/featureUsage.js");
 const { WEEK_CARD_FEEDBACK_KEY } = require("../src/engagement/weekCardFeedback.js");
+const { WEEK_CARD_AUTO_OPEN_KEY } = require("../src/providers/weekCard/weekCardController.js");
 const { MAX_FEEDBACK_LENGTH } = require("../src/engagement/feedbackSubmit.js");
 const { shareImageName, decodeUsagePng } = require("../src/panels/usage/usageImage.js");
 const { SettingsPanel } = require("../src/panels/SettingsPanel.js");
@@ -78,7 +81,7 @@ function pngBytes(width = 1080, height = 1080, trailing: Buffer = Buffer.alloc(0
 }
 const dataUrl = (bytes: Buffer) => "data:image/png;base64," + bytes.toString("base64");
 
-function setup(options: { rpc?: unknown; storage?: Record<string, unknown>; store?: Storage; week?: Record<string, unknown> } = {}) {
+function setup(options: { rpc?: unknown; storage?: Record<string, unknown>; store?: Storage; week?: Record<string, unknown>; now?: () => Date } = {}) {
   const map = new Map<string, unknown>(Object.entries(options.storage ?? {}));
   const calls: Array<{ method: string; params: unknown }> = [];
   const rpc = options.rpc === undefined
@@ -88,11 +91,21 @@ function setup(options: { rpc?: unknown; storage?: Record<string, unknown>; stor
     globalState: options.store ?? { get: (key: string) => map.get(key), update: async (key: string, value: unknown) => { map.set(key, value); } },
     extension: { packageJSON: { version: "0.2.28" } },
   };
-  const controller = new WeekCardController(context, () => rpc);
+  const controller = new WeekCardController(context, () => rpc, options.now);
   const posted: any[] = [];
   const post = (message: unknown) => posted.push(JSON.parse(JSON.stringify(message)));
   const send = (message: Record<string, unknown>) => controller.handleMessage(message, post);
   return { controller, calls, posted, post, send, map };
+}
+
+type Host = ReturnType<typeof setup>;
+
+const asks = (t: Host) => t.posted.filter((message) => message.type === "week_card_feedback_state" && message.step === "ask").length;
+
+/** What the page does when it has the numbers and shows the This week tab. */
+async function loadAndShow(t: Host) {
+  await t.send({ type: "week_card_load" });
+  await t.send({ type: "week_card_week_shown" });
 }
 
 let features: string[] = [];
@@ -146,14 +159,15 @@ describe("week card host adversarial: telemetry names", () => {
 
   it("no usage-telemetry name or payload carries a number, project, title, command or file name from the card", async () => {
     const t = setup({ week: { project_names: ["secret-project"], risky_examples: ["rm -rf /secret"], biggest: { title: "Secret task", files: 2, tests: "green", seconds: 5, project: "secret-project" } } });
-    await t.send({ type: "week_card_load" });
+    await loadAndShow(t);
     await t.send({ type: "week_card_event", event: "slide_activity" });
     await t.send({ type: "week_card_event", event: "share_opened" });
     await t.send({ type: "week_card_save_image", image: dataUrl(pngBytes()), format: "story" });
     await t.send({ type: "week_card_copy_caption", caption: "My week with Andromity: 12 files changed" });
     await t.send({ type: "week_card_feedback_never" });
     await t.send({ type: "week_card_hide" });
-    assert.ok(features.length >= 5);
+    assert.ok(features.length >= 8, features.join(","));
+    for (const name of ["week_card_shown", "week_card_rating_shown", "week_card_rating_off"]) assert.ok(features.includes(name), name);
     for (const name of features) assert.ok(DOCUMENTED.includes(name), name);
   });
 });
@@ -182,9 +196,13 @@ describe("week card host adversarial: the setting", () => {
     release(structuredClone(WEEK));
     await loading;
     assert.ok(t.posted.every((m) => m.type === "week_card_config"));
+    await t.send({ type: "week_card_week_shown" });
+    await t.send({ type: "week_card_auto_opened" });
+    assert.ok(t.posted.every((m) => m.type === "week_card_config"));
     assert.ok(!features.includes("week_card_shown"));
     assert.ok(!features.includes("week_card_rating_shown"));
     assert.equal(t.map.get(WEEK_CARD_FEEDBACK_KEY), undefined);
+    assert.equal(t.map.get(WEEK_CARD_AUTO_OPEN_KEY), undefined);
   });
 
   it("with the card off, a second page that loads later makes no engine call even after an earlier load was in flight", async () => {
@@ -215,6 +233,8 @@ describe("week card host adversarial: the setting", () => {
       { type: "week_card_rate", rating: { toString: () => "up" } }, { type: "week_card_note", message: { toString: () => "x" } },
       { type: "week_card_note", message: ["a"] }, { type: "week_card_save_image" }, { type: "week_card_save_image", image: { toString: () => "x" } },
       { type: "week_card_copy_caption" }, { type: "week_card_copy_caption", caption: 5 }, { type: "week_card_hide", extra: 1 },
+      { type: "week_card_week_shown", week: 5, open: {} }, { type: "week_card_week_shown", tab: ["week"] },
+      { type: "week_card_auto_opened", day: {}, signature: [] }, { type: "week_card_auto_opened", day: "1999-01-01", signature: "x", open: "week" },
     ]) {
       await assert.doesNotReject(() => t.send(message as Record<string, unknown>), JSON.stringify(message));
     }
@@ -226,27 +246,31 @@ describe("week card host adversarial: do you like this card", () => {
   it("a storage write that fails afterwards (a rejected promise) stops the question and its telemetry at once", async () => {
     const store: Storage = { get: () => undefined, update: async () => { throw new Error("read-only"); } };
     const t = setup({ store });
-    await t.send({ type: "week_card_load" });
+    await loadAndShow(t);
     assert.equal(t.posted[0].ok, true);
     assert.equal(t.posted[0].feedback, "none");
+    assert.equal(asks(t), 0);
     assert.ok(!features.includes("week_card_rating_shown"));
   });
 
   it("a storage write that throws at once stops the question and its telemetry", async () => {
     const store: Storage = { get: () => undefined, update: () => { throw new Error("read-only"); } };
     const t = setup({ store });
-    await t.send({ type: "week_card_load" });
+    await loadAndShow(t);
     assert.equal(t.posted[0].ok, true);
     assert.equal(t.posted[0].feedback, "none");
+    assert.equal(asks(t), 0);
     assert.ok(!features.includes("week_card_rating_shown"));
   });
 
   it("a storage read that throws shows the card and asks nothing", async () => {
     const store: Storage = { get: () => { throw new Error("corrupt"); }, update: async () => {} };
     const t = setup({ store });
-    await t.send({ type: "week_card_load" });
+    await loadAndShow(t);
     assert.equal(t.posted[0].ok, true);
     assert.equal(t.posted[0].feedback, "none");
+    assert.equal(t.posted[0].open, "recent");
+    assert.equal(asks(t), 0);
   });
 
   it("a question that cannot be remembered is not asked in the next session either", async () => {
@@ -254,8 +278,8 @@ describe("week card host adversarial: do you like this card", () => {
     for (let session = 0; session < 8; session++) {
       const store: Storage = { get: () => undefined, update: async () => { throw new Error("read-only"); } };
       const t = setup({ store });
-      await t.send({ type: "week_card_load" });
-      if (t.posted[0].feedback === "ask") sessions++;
+      await loadAndShow(t);
+      if (asks(t) > 0 || t.posted[0].feedback === "ask") sessions++;
     }
     assert.equal(sessions, 0, "asked in " + sessions + " of 8 sessions although the count could never be saved");
   });
@@ -274,6 +298,8 @@ describe("week card host adversarial: do you like this card", () => {
       const t = setup({ store });
       await assert.doesNotReject(() => t.send({ type: "week_card_load" }));
       assert.equal(t.posted[0].ok, true);
+      await assert.doesNotReject(() => t.send({ type: "week_card_week_shown" }));
+      await assert.doesNotReject(() => t.send({ type: "week_card_auto_opened" }));
     }
   });
 
@@ -282,8 +308,8 @@ describe("week card host adversarial: do you like this card", () => {
     const askedIn: number[] = [];
     for (let session = 1; session <= 80; session++) {
       const t = setup({ storage });
-      await t.send({ type: "week_card_load" });
-      if (t.posted[0].feedback === "ask") {
+      await loadAndShow(t);
+      if (asks(t) > 0) {
         askedIn.push(session);
         await t.send({ type: "week_card_rate", rating: "up" });
         await t.send({ type: "week_card_note_skip" });
@@ -298,13 +324,14 @@ describe("week card host adversarial: do you like this card", () => {
   it("Don't ask again holds for good, whatever happens afterwards", async () => {
     let storage: Record<string, unknown> = {};
     const first = setup({ storage });
-    await first.send({ type: "week_card_load" });
+    await loadAndShow(first);
     await first.send({ type: "week_card_feedback_never" });
     storage = { [WEEK_CARD_FEEDBACK_KEY]: first.map.get(WEEK_CARD_FEEDBACK_KEY) };
     for (let session = 0; session < 60; session++) {
       const t = setup({ storage });
-      await t.send({ type: "week_card_load" });
+      await loadAndShow(t);
       assert.equal(t.posted[0].feedback, "none", "asked again in session " + session);
+      assert.equal(asks(t), 0, "asked again in session " + session);
       await t.send({ type: "week_card_rate", rating: "up" });
       assert.equal(feedbackSent.length, 0);
       storage = { [WEEK_CARD_FEEDBACK_KEY]: t.map.get(WEEK_CARD_FEEDBACK_KEY) };
@@ -313,7 +340,7 @@ describe("week card host adversarial: do you like this card", () => {
 
   it("an answer in flight when Don't ask again is pressed does not undo it", async () => {
     const t = setup();
-    await t.send({ type: "week_card_load" });
+    await loadAndShow(t);
     let release!: (value: { ok: boolean }) => void;
     globalThis.fetch = (() => new Promise((resolve) => { release = resolve as typeof release; })) as unknown as typeof fetch;
     const rating = t.send({ type: "week_card_rate", rating: "up" });
@@ -322,20 +349,21 @@ describe("week card host adversarial: do you like this card", () => {
     await rating;
     assert.equal((t.map.get(WEEK_CARD_FEEDBACK_KEY) as any).status, "never");
     const next = setup({ storage: { [WEEK_CARD_FEEDBACK_KEY]: t.map.get(WEEK_CARD_FEEDBACK_KEY) } });
-    await next.send({ type: "week_card_load" });
+    await loadAndShow(next);
     assert.equal(next.posted[0].feedback, "none");
+    assert.equal(asks(next), 0);
   });
 
   it("two clicks at once send one answer", async () => {
     const t = setup();
-    await t.send({ type: "week_card_load" });
+    await loadAndShow(t);
     await Promise.all([t.send({ type: "week_card_rate", rating: "up" }), t.send({ type: "week_card_rate", rating: "down" }), t.send({ type: "week_card_rate", rating: "up" })]);
     assert.equal(feedbackSent.length, 1);
   });
 
   it("two note sends at once send one note", async () => {
     const t = setup();
-    await t.send({ type: "week_card_load" });
+    await loadAndShow(t);
     await t.send({ type: "week_card_rate", rating: "down" });
     await Promise.all([t.send({ type: "week_card_note", message: "one" }), t.send({ type: "week_card_note", message: "two" })]);
     assert.equal(feedbackSent.filter((s) => s.body.message.startsWith("[week note")).length, 1);
@@ -351,15 +379,30 @@ describe("week card host adversarial: do you like this card", () => {
     assert.ok(!features.includes("week_card_rating_off"));
   });
 
+  it("the same forged messages after the numbers were loaded but before the This week tab was shown change nothing either", async () => {
+    const t = setup();
+    await t.send({ type: "week_card_load" });
+    await t.send({ type: "week_card_rate", rating: "up" });
+    await t.send({ type: "week_card_note", message: "forged" });
+    await t.send({ type: "week_card_feedback_never" });
+    assert.equal(feedbackSent.length, 0);
+    assert.equal(t.map.get(WEEK_CARD_FEEDBACK_KEY), undefined);
+    assert.ok(!features.includes("week_card_rating_off"));
+    assert.ok(t.posted.every((message) => message.step !== "ask"));
+  });
+
   it("a card with tasks but no numbers in it is not asked about", async () => {
     const t = setup({ week: { tasks: 5, files_changed: 0, lines_added: 0, lines_removed: 0, agent_seconds: 0, tasks_with_tests: 0, tasks_tests_green: 0, test_runs: 0, check_runs: 0, projects: 0, plans_approved: 0, risky_stopped: 0, risky_examples: [], sensitive_kept: 0, project_names: [], biggest: null } });
-    await t.send({ type: "week_card_load" });
+    await loadAndShow(t);
     assert.equal(t.posted[0].feedback, "none");
+    assert.equal(asks(t), 0);
+    assert.equal(t.posted[0].open, "recent");
+    assert.equal(t.map.get(WEEK_CARD_FEEDBACK_KEY), undefined);
   });
 
   it("notes are sent only with the documented prefix, trimmed, and a note at the exact limit still goes", async () => {
     const t = setup();
-    await t.send({ type: "week_card_load" });
+    await loadAndShow(t);
     await t.send({ type: "week_card_rate", rating: "up" });
     const room = MAX_FEEDBACK_LENGTH - "[week note up] ".length;
     await t.send({ type: "week_card_note", message: "x".repeat(room + 1) });
@@ -371,13 +414,102 @@ describe("week card host adversarial: do you like this card", () => {
 
   it("a note made of emoji is measured the way the server measures it", async () => {
     const t = setup();
-    await t.send({ type: "week_card_load" });
+    await loadAndShow(t);
     await t.send({ type: "week_card_rate", rating: "up" });
     const room = MAX_FEEDBACK_LENGTH - "[week note up] ".length;
     await t.send({ type: "week_card_note", message: "😀".repeat(Math.floor(room / 2) + 1) });
     assert.match(t.posted.at(-1).error ?? "", /shorter/);
     assert.equal(feedbackSent.filter((s) => s.body.message.startsWith("[week note")).length, 0);
   });
+});
+
+describe("week card host adversarial: the This week tab and the auto-open", () => {
+  it("a flood of This week reports counts one view, asks once and records week_card_shown once", async () => {
+    const t = setup();
+    await t.send({ type: "week_card_load" });
+    for (let i = 0; i < 200; i++) await t.send({ type: "week_card_week_shown" });
+    const state = t.map.get(WEEK_CARD_FEEDBACK_KEY) as any;
+    assert.equal(state.views, 1);
+    assert.equal(state.asks, 1);
+    assert.equal(features.filter((f) => f === "week_card_shown").length, 1);
+    assert.equal(features.filter((f) => f === "week_card_rating_shown").length, 1);
+    assert.equal(asks(t), 1);
+  });
+
+  it("This week reports that arrive together still count one view and one question", async () => {
+    const t = setup();
+    await t.send({ type: "week_card_load" });
+    await Promise.all(Array.from({ length: 50 }, () => t.send({ type: "week_card_week_shown" })));
+    const state = t.map.get(WEEK_CARD_FEEDBACK_KEY) as any;
+    assert.equal(state.views, 1);
+    assert.equal(state.asks, 1);
+    assert.equal(features.filter((f) => f === "week_card_rating_shown").length, 1);
+  });
+
+  it("a flood of loads saves nothing and counts nothing, however many pages there are", async () => {
+    const t = setup();
+    await Promise.all(Array.from({ length: 50 }, () => t.send({ type: "week_card_load" })));
+    for (let i = 0; i < 50; i++) await t.send({ type: "week_card_load" });
+    assert.equal(t.map.get(WEEK_CARD_FEEDBACK_KEY), undefined);
+    assert.equal(t.map.get(WEEK_CARD_AUTO_OPEN_KEY), undefined);
+    assert.deepEqual(features, []);
+  });
+
+  it("the air-gap switched on after the numbers were loaded stops the question when the tab is shown", async () => {
+    const t = setup();
+    await t.send({ type: "week_card_load" });
+    airGap = { globalValue: true };
+    await t.send({ type: "week_card_week_shown" });
+    assert.equal(asks(t), 0);
+    assert.ok(!features.includes("week_card_rating_shown"));
+    await t.send({ type: "week_card_rate", rating: "up" });
+    assert.equal(feedbackSent.length, 0);
+  });
+
+  it("what is remembered about the auto-open holds only digits, dashes and colons, whatever text the week carries", async () => {
+    const t = setup({
+      now: () => new Date(2026, 10, 24, 12),
+      week: { project_names: ["secret-project"], risky_examples: ["rm -rf /secret"], biggest: { title: "Secret task", files: 2, tests: "green", seconds: 5, project: "secret-project" } },
+    });
+    await t.send({ type: "week_card_load" });
+    await t.send({ type: "week_card_auto_opened", day: "secret", signature: "secret" });
+    const kept = JSON.stringify(t.map.get(WEEK_CARD_AUTO_OPEN_KEY));
+    assert.match(kept, /^\{"day":"[\d-]+","signature":"[\d:-]+"\}$/);
+    assert.ok(!/secret/i.test(kept));
+  });
+
+  it("the auto-open record and the question's counts never touch each other", async () => {
+    const t = setup({ now: () => new Date(2026, 10, 24, 12) });
+    await loadAndShow(t);
+    const feedback = structuredClone(t.map.get(WEEK_CARD_FEEDBACK_KEY));
+    await t.send({ type: "week_card_auto_opened" });
+    assert.deepEqual(t.map.get(WEEK_CARD_FEEDBACK_KEY), feedback);
+    const opened = structuredClone(t.map.get(WEEK_CARD_AUTO_OPEN_KEY));
+    await t.send({ type: "week_card_feedback_never" });
+    await t.send({ type: "week_card_rate", rating: "up" });
+    assert.deepEqual(t.map.get(WEEK_CARD_AUTO_OPEN_KEY), opened);
+  });
+
+});
+
+describe("week card host adversarial: what the page sends and what the chat page hands on", () => {
+  const sentByPage = () => [...new Set([...getWeekCardScript().matchAll(/type: '(week_card_[a-z_]+)'/g)].map((m) => m[1]))].sort();
+
+  it("every message the card's script sends is one the host accepts", () => {
+    const sent = sentByPage();
+    assert.ok(sent.length >= 10, sent.join(","));
+    for (const type of sent) assert.ok(WEEK_CARD_MESSAGES.has(type), type + " is sent by the page and dropped by the host");
+    for (const type of ["week_card_week_shown", "week_card_auto_opened"]) assert.ok(sent.includes(type), type);
+  });
+
+  it("every message the host sends to the card is one its script handles and the chat page hands over", () => {
+    const script = getWeekCardScript();
+    const chat = getChatClientScript("icon.svg", { currentSessionId: "", currentModel: "", currentProvider: "", currentMode: "safe", currentProfile: "builder", currentReasoning: "auto" } as never);
+    const handled = [...script.matchAll(/msg\.type === '(week_card_[a-z_]+)'/g)].map((m) => m[1]);
+    assert.deepEqual([...handled].sort(), ["week_card_caption_result", "week_card_config", "week_card_data", "week_card_feedback_state", "week_card_image_result"]);
+    for (const type of handled) assert.ok(chat.includes("case '" + type + "':"), type + " is not handed to the card by the chat page");
+  });
+
 });
 
 describe("week card host adversarial: saving and copying", () => {

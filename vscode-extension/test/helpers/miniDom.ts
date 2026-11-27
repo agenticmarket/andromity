@@ -74,6 +74,14 @@ export class MiniElement extends MiniNode {
     child.parent = null;
     return child;
   }
+  insertBefore<T extends MiniNode>(child: T, reference: MiniNode | null): T {
+    if (child.parent) child.parent.children = child.parent.children.filter((c) => c !== child);
+    child.parent = this;
+    const at = reference ? this.children.indexOf(reference) : -1;
+    if (at < 0) this.children.push(child); else this.children.splice(at, 0, child);
+    return child;
+  }
+  get parentNode(): MiniElement | null { return this.parent; }
   contains(node: MiniNode | null): boolean {
     for (let at: MiniNode | null = node; at; at = at.parent) if (at === this) return true;
     return false;

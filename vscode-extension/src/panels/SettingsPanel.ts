@@ -4176,12 +4176,12 @@ ${HUB_SEARCH_MARKUP}
           </div>
         </div>
 
-        <!-- Weekly card on the home view -->
+        <!-- Weekly stats on the home view -->
         <div class="settings-card">
           <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;">
             <div>
-              <div class="setting-label">Weekly card on the home view</div>
-              <div class="setting-desc">"Your week with Andromity" and your activity map, under Recent Sessions in the chat. The numbers come from turn receipts that code writes from Andromity's own records; nothing leaves this computer unless you share an image.</div>
+              <div class="setting-label">Weekly stats on the home view</div>
+              <div class="setting-desc">The This week and Activity tabs next to Recent Sessions in the chat. The numbers come from turn receipts that code writes from Andromity's own records, and they stay on this computer unless you share an image.</div>
             </div>
             <span class="badge green" id="week-card-status-badge">Shown</span>
           </div>
@@ -4189,8 +4189,8 @@ ${HUB_SEARCH_MARKUP}
             <label class="checkbox-row">
               <input type="checkbox" id="setting-week-card-enabled" checked>
               <div>
-                <div class="setting-label" style="font-weight: 500;">Show the weekly card</div>
-                <div class="setting-desc">Turn it off and the card is hidden and nothing is read to build it. The Hide button on the card does the same.</div>
+                <div class="setting-label" style="font-weight: 500;">Show This week and Activity</div>
+                <div class="setting-desc">Turn it off and Recent Sessions shows on its own, and nothing is read to build the stats. Hide stats on the card does the same.</div>
               </div>
             </label>
           </div>

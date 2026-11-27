@@ -1,6 +1,6 @@
 export function getWeekCardStyles(): string {
   return `
-    /* ─── Home card: Your week with Andromity / Activity map ─── */
+    /* ─── Home card: Recent, This week and Activity tabs ─── */
     .week-card {
       --week-ok: var(--vscode-testing-iconPassed, #3fb950);
       --week-bad: var(--vscode-testing-iconFailed, #f14c4c);
@@ -20,7 +20,35 @@ export function getWeekCardStyles(): string {
     }
     .week-card[hidden], .week-card-body[hidden], .week-card-note[hidden], .week-feedback[hidden] { display: none; }
     .week-card-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-    .week-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .week-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+    .week-tabs {
+      display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 6px; min-width: 0;
+      background: rgba(var(--tint), 0.06);
+    }
+    .week-tab {
+      font: inherit; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border: 1px solid transparent; border-radius: 4px; background: none;
+      color: var(--muted); cursor: pointer; white-space: nowrap;
+    }
+    .week-tab:hover { color: var(--fg); }
+    .week-tab[aria-selected="true"] {
+      color: var(--fg); background: var(--vscode-editor-background, rgba(var(--tint), 0.1)); box-shadow: 0 0 0 1px var(--popover-border);
+    }
+    .week-tabs[hidden], .week-tab[hidden], .week-card-title[hidden], .week-card-all[hidden], .week-card-hide[hidden],
+    .week-pane[hidden] { display: none; }
+    .week-card-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .week-card-all {
+      display: inline-flex; align-items: center; gap: 3px; background: none; border: 0; padding: 2px 4px; font: inherit;
+      font-size: 11px; color: var(--muted); cursor: pointer; border-radius: 3px;
+    }
+    .week-card-all:hover { color: var(--fg); }
+    .week-card-sub:empty { display: none; }
+    .week-pane { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+    @media (prefers-reduced-motion: no-preference) {
+      .week-pane:not([hidden]) { animation: week-pane-in 0.18s ease; }
+    }
+    @keyframes week-pane-in { from { opacity: 0; } to { opacity: 1; } }
+    .week-pane .recent-sessions-section { margin: 0; padding: 0; width: 100%; }
+    .week-pane .recent-sessions-header { display: none; }
     .week-card-titles { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
     .week-card-title {
       font-size: 11px; font-weight: 600; letter-spacing: 0.8px; text-transform: uppercase; opacity: 0.8;
@@ -36,17 +64,6 @@ export function getWeekCardStyles(): string {
     .week-card button:focus-visible, .week-share-dialog button:focus-visible, .week-share-dialog select:focus-visible,
     .week-share-dialog input:focus-visible, .week-feedback input:focus-visible {
       outline: 2px solid var(--vscode-focusBorder, #007fd4); outline-offset: 2px;
-    }
-    .week-slides { display: grid; min-width: 0; overflow: hidden; padding: 3px; margin: -3px; }
-    .week-slide {
-      grid-area: 1 / 1; min-width: 0; display: flex; flex-direction: column; gap: 9px;
-      opacity: 0; visibility: hidden; transform: translateX(14px); pointer-events: none;
-    }
-    .week-slide.is-active { opacity: 1; visibility: visible; transform: none; pointer-events: auto; }
-    .week-card.is-single #week-slide-activity, .week-card.is-single .week-card-nav { display: none; }
-    @media (prefers-reduced-motion: no-preference) {
-      .week-slide { transition: opacity 0.28s ease, transform 0.28s ease, visibility 0s linear 0.28s; }
-      .week-slide.is-active { transition: opacity 0.28s ease, transform 0.28s ease, visibility 0s; }
     }
     .week-headline { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
     .week-big { font-size: 22px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
@@ -90,21 +107,6 @@ export function getWeekCardStyles(): string {
     .week-map svg { display: block; width: 100%; max-width: 460px; height: auto; }
     .week-map-foot { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 11px; }
     .week-map-foot strong { color: var(--fg); font-weight: 600; }
-    .week-card-nav { display: flex; align-items: center; justify-content: center; gap: 10px; }
-    .week-nav-btn {
-      display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0;
-      border-radius: 50%; border: 1px solid transparent; background: none; color: var(--muted); cursor: pointer;
-    }
-    .week-nav-btn:hover { color: var(--fg); background: var(--surface-hover); }
-    .week-dots { display: inline-flex; gap: 4px; }
-    .week-dot {
-      width: 22px; height: 22px; padding: 0; border: 0; background: none; cursor: pointer; position: relative; border-radius: 50%;
-    }
-    .week-dot::before {
-      content: ""; position: absolute; left: 50%; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
-      border-radius: 50%; background: var(--muted); opacity: 0.55;
-    }
-    .week-dot.is-active::before { background: var(--week-link); opacity: 1; }
     .week-feedback {
       display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 11.5px; color: var(--muted);
       border-top: 1px solid var(--popover-border); padding-top: 7px;
@@ -143,8 +145,8 @@ export function getWeekCardStyles(): string {
 
     body.vscode-high-contrast .week-card,
     body.vscode-high-contrast-light .week-card { background: transparent; border-color: var(--vscode-contrastBorder, currentColor); }
-    body.vscode-high-contrast .week-btn, body.vscode-high-contrast .week-thumb, body.vscode-high-contrast .week-nav-btn,
-    body.vscode-high-contrast-light .week-btn, body.vscode-high-contrast-light .week-thumb, body.vscode-high-contrast-light .week-nav-btn {
+    body.vscode-high-contrast .week-btn, body.vscode-high-contrast .week-thumb, body.vscode-high-contrast .week-tab[aria-selected="true"],
+    body.vscode-high-contrast-light .week-btn, body.vscode-high-contrast-light .week-thumb, body.vscode-high-contrast-light .week-tab[aria-selected="true"] {
       border-color: var(--vscode-contrastBorder, currentColor);
     }
     body.vscode-high-contrast .week-card-sub, body.vscode-high-contrast .week-lines, body.vscode-high-contrast .week-map-foot,

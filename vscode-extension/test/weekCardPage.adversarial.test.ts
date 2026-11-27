@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as vm from "node:vm";
 import { MiniEvent } from "./helpers/miniDom.js";
-import { bootWeekPage, weekFixture, type WeekPage } from "./helpers/weekCardPage.js";
+import { bootWeekPage, weekFixture, WEEK_PANE_IDS, type WeekPage, type WeekTab } from "./helpers/weekCardPage.js";
 import { getChatClientScript } from "../src/providers/chatview/chatClientScript.js";
 import { getShareCanvasScript } from "../src/shareImage/shareCanvasScript.js";
 import { getWeekCardScript } from "../src/providers/weekCard/weekCardScript.js";
@@ -26,13 +26,23 @@ function notNumbersOnly(drawn: string[], allowedExtra: string[] = []): string[] 
 
 async function shareOf(page: WeekPage, week: Record<string, unknown>, ticked = false) {
   page.showWeek(week);
-  page.click("week-share-open");
+  if (page.doc.getElementById("week-share-open")) page.click("week-share-open");
+  else page.run("weekOpenShare(null)");
   await tick();
   if (ticked) {
     (page.el("week-share-projects") as any).checked = true;
     page.el("week-share-projects").dispatchEvent(new MiniEvent("change"));
     await tick();
   }
+}
+
+function assertWhole(page: WeekPage, label = "") {
+  if (page.card().hidden) return;
+  const tab = page.tab();
+  assert.notEqual(tab, "", "the card is shown but no tab is selected " + label);
+  assert.deepEqual(page.panes(), [tab], "the card is shown but its panels do not match its tab " + label);
+  const pane = WEEK_PANE_IDS[tab as WeekTab];
+  assert.ok(page.text(pane).trim().length > 0 || page.el(pane).children.length > 0, "the card is shown but empty " + label);
 }
 
 describe("week card page adversarial: malformed messages from the host", () => {
@@ -88,8 +98,20 @@ describe("week card page adversarial: malformed messages from the host", () => {
     } catch {
       // the next assertion is about what the person sees
     }
-    const body = page.text("week-slide-week");
-    assert.ok(page.card().hidden || /\d/.test(body), "the card is shown but empty");
+    assertWhole(page);
+  });
+
+  it("whatever a malformed answer did, a card that is shown is whole: one tab selected, its panel showing and not empty", () => {
+    for (const message of messages) {
+      const page = bootWeekPage();
+      page.post({ type: "week_card_config", enabled: true });
+      try {
+        page.post(message);
+      } catch {
+        // what matters is what the person sees
+      }
+      assertWhole(page, JSON.stringify(message).slice(0, 100));
+    }
   });
 
   it("an unreal calendar date never reaches the screen as NaN or undefined", () => {
@@ -153,17 +175,17 @@ describe("week card page adversarial: loading", () => {
   });
 });
 
-describe("week card page adversarial: sliding", () => {
+describe("week card page adversarial: moving between tabs", () => {
   it("the automatic move is never reported, and a person's own visit is reported once however often they come back", () => {
     const page = bootWeekPage();
     page.showWeek();
     page.advance(8_100);
-    assert.equal(page.slide(), 1);
+    assert.equal(page.tab(), "activity");
     assert.equal(page.sentOf("week_card_event").length, 0);
-    page.click("week-prev");
-    page.click("week-next");
-    page.click("week-prev");
-    page.click("week-next");
+    page.click("week-tab-week");
+    page.click("week-tab-activity");
+    page.click("week-tab-week");
+    page.click("week-tab-activity");
     assert.equal(page.sentOf("week_card_event").filter((m) => m.event === "slide_activity").length, 1);
   });
 
@@ -173,19 +195,19 @@ describe("week card page adversarial: sliding", () => {
     page.advance(7_900);
     page.el("week-card").dispatchEvent(new MiniEvent("mouseenter"));
     page.advance(60_000);
-    assert.equal(page.slide(), 0);
+    assert.equal(page.tab(), "week");
     page.el("week-card").dispatchEvent(new MiniEvent("mouseleave"));
     page.advance(1_500);
-    assert.equal(page.slide(), 1);
+    assert.equal(page.tab(), "activity");
   });
 
   it("numbers arriving while the pointer is already over the card do not start the clock", () => {
     const page = bootWeekPage();
     page.post({ type: "week_card_config", enabled: true });
     page.el("week-card").dispatchEvent(new MiniEvent("mouseenter"));
-    page.post({ type: "week_card_data", ok: true, week: weekFixture(), feedback: "none" });
+    page.post({ type: "week_card_data", ok: true, week: weekFixture(), feedback: "none", open: "week" });
     page.advance(120_000);
-    assert.equal(page.slide(), 0);
+    assert.equal(page.tab(), "week");
   });
 
   it("turning the card off cancels a pending move, and turning it on again does not bring a stale one back", () => {
@@ -194,10 +216,10 @@ describe("week card page adversarial: sliding", () => {
     page.advance(4_000);
     page.post({ type: "week_card_config", enabled: false });
     page.advance(120_000);
-    assert.equal(page.slide(), 0);
+    assert.equal(page.tab(), "week");
     page.post({ type: "week_card_config", enabled: true });
     page.advance(100);
-    assert.equal(page.slide(), 0);
+    assert.equal(page.tab(), "week");
   });
 
   it("a move that was due while the home view was hidden does not happen when it comes back", () => {
@@ -207,7 +229,91 @@ describe("week card page adversarial: sliding", () => {
     page.advance(9_000);
     page.el("zero-state").style.display = "flex";
     page.advance(60_000);
-    assert.equal(page.slide(), 0);
+    assert.equal(page.tab(), "week");
+  });
+
+  it("a move is not made once the person has left This week, whichever tab they went to", () => {
+    for (const away of ["recent", "activity"] as const) {
+      const page = bootWeekPage();
+      page.recent(2);
+      page.showWeek();
+      page.click("week-tab-" + away);
+      page.click("week-tab-week");
+      page.advance(600_000);
+      assert.equal(page.tab(), "week", away);
+    }
+  });
+
+  it("a keypress on a tab that is hidden does nothing and is not swallowed", () => {
+    const page = bootWeekPage();
+    page.showWeek();
+    assert.equal(page.el("week-tab-recent").hidden, true);
+    for (const key of ["ArrowRight", "ArrowLeft", "Home", "End", "ArrowDown", "ArrowUp"]) {
+      const event = page.key("week-tab-recent", key);
+      assert.equal(event.defaultPrevented, false, key);
+    }
+    assert.equal(page.tab(), "week");
+    assert.equal(page.sentOf("week_card_event").length, 0);
+  });
+
+  it("only the exact word week opens This week: anything else the host might say opens Recent and reports nothing", () => {
+    for (const open of ["WEEK", "Week", "week ", " week", "week\u0000", "weeks", "", "recent", null, true, 1, 0, ["week"], { open: "week" }]) {
+      const page = bootWeekPage();
+      page.recent(2);
+      page.post({ type: "week_card_config", enabled: true });
+      page.post({ type: "week_card_data", ok: true, week: weekFixture(), feedback: "none", open });
+      assert.equal(page.tab(), "recent", JSON.stringify(open));
+      assert.equal(page.sentOf("week_card_auto_opened").length, 0, JSON.stringify(open));
+      assert.equal(page.sentOf("week_card_week_shown").length, 0, JSON.stringify(open));
+      assert.equal(page.timers.size, 0, JSON.stringify(open));
+    }
+    const page = bootWeekPage();
+    page.recent(2);
+    page.showWeek(weekFixture(), "none", "week");
+    assert.equal(page.tab(), "week");
+  });
+
+  it("a flood of identical answers reports one auto-open and one view, and arms one timer", () => {
+    const page = bootWeekPage();
+    page.recent(2);
+    page.post({ type: "week_card_config", enabled: true });
+    for (let i = 0; i < 1000; i++) page.post({ type: "week_card_data", ok: true, week: weekFixture(), feedback: "none", open: "week" });
+    assert.equal(page.sentOf("week_card_auto_opened").length, 1);
+    assert.equal(page.sentOf("week_card_week_shown").length, 1);
+    assert.equal(page.timers.size, 1);
+    page.advance(8_100);
+    assert.equal(page.tab(), "activity");
+    assert.equal(page.timers.size, 0);
+  });
+
+  it("an answer that shows the card while the setting flips off and on does not report the auto-open twice", () => {
+    const page = bootWeekPage();
+    page.showWeek();
+    page.post({ type: "week_card_config", enabled: false });
+    page.post({ type: "week_card_config", enabled: true });
+    page.post({ type: "week_card_data", ok: true, week: weekFixture(), feedback: "none", open: "week" });
+    assert.equal(page.sentOf("week_card_auto_opened").length, 1);
+    assert.equal(page.sentOf("week_card_week_shown").length, 1);
+  });
+
+  it("a malformed answer that follows a good one leaves the tab and the panels as they were", () => {
+    const page = bootWeekPage();
+    page.recent(2);
+    page.showWeek(weekFixture(), "none", "recent");
+    page.click("week-tab-activity");
+    page.post({ type: "week_card_data", ok: true, week: "x", feedback: "none", open: "week" });
+    page.post({ type: "week_card_data", ok: false, feedback: "none", open: "week" });
+    assert.equal(page.tab(), "activity");
+    assert.deepEqual(page.panes(), ["activity"]);
+    assert.equal(page.card().hidden, false);
+  });
+
+  it("a feedback message that arrives while the card is off is never shown", () => {
+    const page = bootWeekPage();
+    page.post({ type: "week_card_config", enabled: false });
+    page.post({ type: "week_card_feedback_state", step: "ask", busy: false });
+    assert.equal(page.card().hidden, true);
+    assert.equal(page.el("week-card-feedback").hidden, true);
   });
 });
 
@@ -235,9 +341,37 @@ describe("week card page adversarial: what the card says", () => {
   });
 
   it("every number on the page comes out of the engine's numbers: nothing is invented for an empty card", () => {
+    for (const sessions of [0, 4]) {
+      const page = bootWeekPage();
+      page.showWeek(weekFixture({ tasks: 0, files_changed: 0, sessions, activity: {}, check_runs: 0, risky_stopped: 0, sensitive_kept: 0 }));
+      assert.doesNotMatch(page.text("week-slide-week"), /\b\d+\b/, "sessions " + sessions);
+    }
+  });
+
+  it("a week that has only some of the results shows only those numbers and none of the others", () => {
+    const none = { files_changed: 0, check_runs: 0, risky_stopped: 0, sensitive_kept: 0, tasks_with_tests: 0, test_runs: 0, tasks_tests_green: 0, plans_approved: 0, agent_seconds: 0, biggest: null, risky_examples: [] };
     const page = bootWeekPage();
-    page.showWeek(weekFixture({ tasks: 0, files_changed: 0, sessions: 0, activity: {} }));
-    assert.doesNotMatch(page.text("week-slide-week"), /\b\d+\b/);
+    page.showWeek(weekFixture({ ...none, sensitive_kept: 2 }));
+    const text = page.text("week-slide-week");
+    assert.match(text, /kept sensitive files private 2×/);
+    assert.doesNotMatch(text, /Stopped|Tests ran|Checks ran|The agent worked|Biggest/);
+  });
+
+  it("a session name that is markup stays text inside the card, drawn by the chat page's own renderer", () => {
+    const page = bootWeekPage();
+    page.recent([
+      { id: "s1", name: `<img src=x onerror="alert(1)"><script>alert(2)</script>`, message_count: 3, model: `vendor/<svg onload=alert(3)>` },
+      { id: `"><iframe src="https://evil.example"></iframe>`, name: "ok", message_count: 2 },
+    ]);
+    page.showWeek(weekFixture(), "none", "recent");
+    assert.equal(page.recentHome(), "panel");
+    const bad: string[] = [];
+    for (const node of page.card().descendants()) {
+      if (["SCRIPT", "IFRAME", "OBJECT", "EMBED", "IMG", "A", "FORM"].includes(node.tagName) && node.id !== "week-share-preview") bad.push(node.tagName);
+      for (const [name, value] of node.attributes) if (name.startsWith("on") || name === "srcdoc" || /javascript:/i.test(value)) bad.push(node.tagName + "[" + name + "]");
+    }
+    assert.deepEqual(bad, []);
+    assert.ok(page.text("week-pane-recent").includes("<script>alert(2)</script>"));
   });
 });
 
@@ -312,11 +446,26 @@ describe("week card page adversarial: the page script among the chat page's scri
 
   it("the card's markup has the ids its script reads, once each", () => {
     const script = getWeekCardScript();
-    const ids = new Set([...script.matchAll(/getElementById\('([\w-]+)'\)/g)].map((m) => m[1]));
+    const ids = new Set([
+      ...[...script.matchAll(/getElementById\('([\w-]+)'\)/g)].map((m) => m[1]),
+      ...Object.values(WEEK_PANE_IDS), ...["recent", "week", "activity"].map((name) => "week-tab-" + name),
+    ]);
     const page = bootWeekPage();
     for (const id of ids) {
       if (["ready-hero-section", "zero-state", "week-note-input"].includes(id)) continue;
-      assert.ok(page.doc.getElementById(id), "missing #" + id);
+      const found = page.doc.body.descendants().filter((node) => node.id === id).length;
+      assert.equal(found, 1, "#" + id + " is in the page " + found + " times");
     }
+  });
+
+  it("the first tab starts empty, and nothing in the chat page changes the Recent Sessions list except the renderer the card is told about", () => {
+    assert.equal(bootWeekPage().el("week-pane-recent").children.length, 0);
+    const chat = getChatClientScript("icon.svg", state as never);
+    const start = chat.indexOf("function renderHomeRecentList(");
+    const end = chat.indexOf("let activeSessionFilter", start);
+    assert.ok(start > 0 && end > start);
+    const outside = chat.slice(0, start) + chat.slice(end);
+    assert.doesNotMatch(outside, /recentSessionsList\.(innerHTML|textContent|appendChild|append\(|prepend|replaceChildren|insertAdjacentHTML|removeChild|remove\()/);
+    assert.doesNotMatch(outside, /recentSessionsSection\.(style|hidden|remove|appendChild|setAttribute|classList)/);
   });
 });

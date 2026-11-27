@@ -59,6 +59,8 @@ export interface WeekCardDataMessage {
   week?: WeekData;
   error?: string;
   feedback: WeekCardFeedbackStep;
+  /** Which tab the card opens on: This week on the first view of a day with new results, otherwise Recent. */
+  open?: "week" | "recent";
 }
 
 export interface WeekCardFeedbackMessage {

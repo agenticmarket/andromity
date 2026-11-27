@@ -1,9 +1,9 @@
 import { MAX_FEEDBACK_LENGTH } from "../../engagement/feedbackSubmit.js";
 import { WEEK_CARD_NOTE_PREFIX_MAX } from "../../engagement/weekCardFeedback.js";
 
-/** The home card's page script: two slides (the week's outcomes, then the activity map), the share dialog and the
- *  "do you like this card" question. It needs `vscode` and the shared share-canvas script; every string that came from
- *  the engine is shown with textContent. */
+/** The home card's page script: Recent, This week and Activity as tabs, the share dialog and the "do you like this card"
+ *  question. It needs `vscode` and the shared share-canvas script; every string that came from the engine is shown with
+ *  textContent. The Recent Sessions section is moved into the first tab while the card shows, and back out otherwise. */
 export function getWeekCardScript(): string {
   return String.raw`
     const WEEK_AUTO_MS = 8000;
@@ -12,10 +12,14 @@ export function getWeekCardScript(): string {
     const WEEK_NOTE_MAX = ${MAX_FEEDBACK_LENGTH - WEEK_CARD_NOTE_PREFIX_MAX};
     const weekCardEl = document.getElementById('week-card');
     const weekState = {
-      enabled: null, status: 'idle', requestedAt: 0, week: null, signature: '', slide: 0, userMoved: false, hiddenByUser: false,
-      activityNoted: false, autoDone: false, autoTimer: 0, autoLeft: WEEK_AUTO_MS, autoSince: 0, hovering: false, focused: false,
-      waitVisible: false, step: 'none', share: { image: '', blob: null, caption: '', opener: null, run: 0 },
+      enabled: null, status: 'idle', requestedAt: 0, week: null, signature: '', tab: '', tabBy: 'default', userMoved: false,
+      hiddenByUser: false, activityNoted: false, weekShownSent: false, pendingOpen: false, autoArmed: false, autoDone: false, autoTimer: 0,
+      autoLeft: WEEK_AUTO_MS, autoSince: 0, hovering: false, focused: false, waitVisible: false, step: 'none',
+      share: { image: '', blob: null, caption: '', opener: null, run: 0 },
     };
+    const WEEK_TABS = ['recent', 'week', 'activity'];
+    const WEEK_PANES = { recent: 'week-pane-recent', week: 'week-slide-week', activity: 'week-slide-activity' };
+    const WEEK_TAB_NAMES = { recent: 'Recent sessions', week: 'Your week', activity: 'Activity map' };
     const WEEK_ICONS = {
       ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
       time: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>',
@@ -65,8 +69,10 @@ export function getWeekCardScript(): string {
 
     function weekFilesLine(week) {
       const line = weekEl('div', 'week-headline');
-      weekAdd(line, weekEl('span', 'week-big', shareNumber(week.files_changed)),
-        weekEl('span', 'week-what', weekPlural(week.files_changed, 'file', 'files') + ' changed in ' + week.projects + weekPlural(week.projects, ' project', ' projects')));
+      const files = Number(week.files_changed) || 0;
+      const projects = Number(week.projects) || 0;
+      weekAdd(line, weekEl('span', 'week-big', shareNumber(files)),
+        weekEl('span', 'week-what', weekPlural(files, 'file', 'files') + ' changed' + (projects > 0 ? ' in ' + shareNumber(projects) + weekPlural(projects, ' project', ' projects') : '')));
       return line;
     }
 
@@ -95,22 +101,31 @@ export function getWeekCardScript(): string {
       return days > 0 ? Math.min(days, 400) : 126;
     }
 
+    function weekHasResults(week) {
+      return !!week && Number(week.tasks) > 0 && ['files_changed', 'check_runs', 'risky_stopped', 'sensitive_kept'].some(key => Number(week[key]) > 0);
+    }
+
     function weekRenderEmpty(slide, week) {
       const brandNew = weekIsNew(week);
       weekAdd(slide,
-        weekEl('div', 'week-empty-title', brandNew ? 'Your first week starts here' : 'No receipts yet this week'),
+        weekEl('div', 'week-empty-title', brandNew ? 'Your first week starts here' : 'No file changes yet this week'),
         weekEl('div', 'week-empty-text', brandNew
           ? 'Run a task that changes files in a Git project. Files changed, tests that passed, agent time and risky commands stopped add up here, from receipts written by code.'
-          : 'Receipts are written for turns that change files in a Git project. Your activity map is on the next slide.'));
+          : 'Files changed, tests and risky commands stopped add up here when a task edits files in a Git project.'));
     }
 
     function weekRenderWeek(slide, week) {
       weekClear(slide);
-      if (week.tasks === 0) { weekRenderEmpty(slide, week); return; }
-      slide.appendChild(weekFilesLine(week));
-      slide.appendChild(weekAdd(weekEl('div', 'week-lines'),
-        weekEl('span', 'week-add', '+' + shareNumber(week.lines_added)), document.createTextNode(' / '),
-        weekEl('span', 'week-del', '−' + shareNumber(week.lines_removed)), document.createTextNode(' lines')));
+      if (!weekHasResults(week)) { weekRenderEmpty(slide, week); return; }
+      const changed = Number(week.files_changed) > 0;
+      if (changed) {
+        slide.appendChild(weekFilesLine(week));
+        slide.appendChild(weekAdd(weekEl('div', 'week-lines'),
+          weekEl('span', 'week-add', '+' + shareNumber(week.lines_added)), document.createTextNode(' / '),
+          weekEl('span', 'week-del', '−' + shareNumber(week.lines_removed)), document.createTextNode(' lines')));
+      } else {
+        slide.appendChild(weekEl('div', 'week-empty-title', 'No file changes yet this week'));
+      }
       const facts = weekEl('div', 'week-facts');
       if (week.tasks_with_tests > 0) {
         const parts = ['Tests ran ' + week.test_runs + '× · ended green in ', weekEl('strong', null, week.tasks_tests_green + ' of ' + week.tasks_with_tests), ' ' + weekPlural(week.tasks_with_tests, 'task', 'tasks')];
@@ -147,11 +162,13 @@ export function getWeekCardScript(): string {
           weekEl('div', 'week-biggest-k', 'Biggest task'), weekEl('div', 'week-biggest-task', week.biggest.title),
           weekEl('div', 'week-biggest-m', weekBiggestMeta(week.biggest))));
       }
-      const actions = weekEl('div', 'week-actions');
-      const share = weekButton('week-btn primary', 'Share my week', 'week-share-open');
-      share.addEventListener('click', () => weekOpenShare(share));
-      actions.appendChild(share);
-      slide.appendChild(actions);
+      if (changed) {
+        const actions = weekEl('div', 'week-actions');
+        const share = weekButton('week-btn primary', 'Share my week', 'week-share-open');
+        share.addEventListener('click', () => weekOpenShare(share));
+        actions.appendChild(share);
+        slide.appendChild(actions);
+      }
       if (week.truncated) slide.appendChild(weekEl('div', 'week-fine', 'This is a very large history, so some of it is not counted.'));
     }
 
@@ -180,45 +197,146 @@ export function getWeekCardScript(): string {
     function weekRender() {
       const week = weekState.week;
       if (!week) return;
-      const single = weekIsNew(week);
-      weekCardEl.classList.toggle('is-single', single);
-      document.getElementById('week-card-nav').hidden = single;
       weekRenderWeek(document.getElementById('week-slide-week'), week);
       weekRenderActivity(document.getElementById('week-slide-activity'), week);
-      weekSetSlide(single ? 0 : weekState.slide, false);
     }
 
-    function weekSetSlide(index, user) {
-      const slide = index === 1 ? 1 : 0;
-      weekState.slide = slide;
-      ['week', 'activity'].forEach((name, position) => {
-        const node = document.getElementById('week-slide-' + name);
-        const dot = document.getElementById('week-dot-' + position);
-        const active = position === slide;
-        node.classList.toggle('is-active', active);
-        node.setAttribute('aria-hidden', active ? 'false' : 'true');
-        if (active) node.removeAttribute('inert'); else node.setAttribute('inert', '');
-        dot.classList.toggle('is-active', active);
-        dot.setAttribute('aria-selected', active ? 'true' : 'false');
-        dot.setAttribute('tabindex', active ? '0' : '-1');
+    function weekRecentAvailable() {
+      const section = document.getElementById('recent-sessions-section');
+      const list = document.getElementById('recent-sessions-list');
+      if (!section || !list || section.style.display === 'none') return false;
+      return Array.from(list.querySelectorAll('.recent-session-card')).some(card => !card.classList.contains('skeleton'));
+    }
+
+    function weekMountRecent(inside) {
+      const section = document.getElementById('recent-sessions-section');
+      const pane = document.getElementById('week-pane-recent');
+      if (!section || !pane) return;
+      if (inside) {
+        if (section.parentNode !== pane) pane.appendChild(section);
+      } else if (section.parentNode === pane && weekCardEl.parentNode) {
+        weekCardEl.parentNode.insertBefore(section, weekCardEl);
+      }
+    }
+
+    function weekLayout() {
+      if (weekState.enabled !== true || !weekState.week) {
+        weekMountRecent(false);
+        if (weekState.enabled === false && weekState.hiddenByUser) weekShowNote();
+        else weekCardEl.hidden = true;
+        return;
+      }
+      const recent = weekRecentAvailable();
+      const single = !recent && weekIsNew(weekState.week);
+      const shown = { recent, week: true, activity: !single };
+      weekMountRecent(recent);
+      WEEK_TABS.forEach(name => { document.getElementById('week-tab-' + name).hidden = !shown[name]; });
+      document.getElementById('week-tabs').hidden = single;
+      document.getElementById('week-card-title').hidden = !single;
+      document.getElementById('week-card-note').hidden = true;
+      document.getElementById('week-card-body').hidden = false;
+      const holdStill = weekState.hovering || weekState.focused;
+      if (!shown[weekState.tab] || (weekState.tabBy === 'default' && !holdStill)) {
+        weekState.tab = recent ? 'recent' : 'week';
+        weekState.tabBy = 'default';
+      }
+      weekCardEl.hidden = false;
+      const focused = document.activeElement;
+      const focusLost = !!focused && focused.getAttribute && focused.getAttribute('role') === 'tab' && focused.hidden;
+      weekShowTab(weekState.tab, false);
+      if (focusLost) document.getElementById('week-tab-' + weekState.tab).focus();
+    }
+
+    function weekSeen() {
+      return !weekCardEl.hidden && weekHomeVisible() && !document.hidden;
+    }
+
+    function weekNoteShown() {
+      if (weekState.tab !== 'week' || weekState.weekShownSent || !weekSeen()) return;
+      weekState.weekShownSent = true;
+      vscode.postMessage({ type: 'week_card_week_shown' });
+    }
+
+    function weekShareOpen() {
+      const dialog = weekDialog();
+      return !!dialog && (dialog.open === true || dialog.hasAttribute('open'));
+    }
+
+    /** Opens on This week when the host offered it, once the person can see the card and is not pointing at it, and
+     *  never over a tab they picked. An offer that arrives while the view is hidden waits until it is seen. */
+    function weekTryAutoOpen() {
+      if (!weekState.pendingOpen) return false;
+      if (weekState.tabBy === 'user' || !weekHasResults(weekState.week) || weekState.hovering || weekState.focused || weekShareOpen()) {
+        weekState.pendingOpen = false;
+        return false;
+      }
+      if (!weekHomeVisible() || document.hidden) return false;
+      weekState.pendingOpen = false;
+      if (weekState.tab === 'week' && weekState.tabBy === 'auto') return false;
+      weekState.tab = 'week';
+      weekState.tabBy = 'auto';
+      weekState.userMoved = false;
+      weekState.autoArmed = true;
+      weekState.autoDone = false;
+      weekState.autoLeft = WEEK_AUTO_MS;
+      vscode.postMessage({ type: 'week_card_auto_opened' });
+      return true;
+    }
+
+    function weekHomeShown() {
+      if (weekState.enabled === true && weekState.week) {
+        weekTryAutoOpen();
+        weekLayout();
+        weekScheduleAuto();
+      }
+      weekRequest(false);
+    }
+
+    function weekHomeHidden() {
+      weekPauseAuto();
+      weekState.autoArmed = false;
+      weekState.tabBy = 'default';
+    }
+
+    function weekSyncRecent() {
+      if (weekCardEl && weekState.enabled === true && weekState.week) weekLayout();
+    }
+
+    function weekSyncFeedback() {
+      const box = document.getElementById('week-card-feedback');
+      const askWithoutResults = weekState.step === 'ask' && !weekHasResults(weekState.week);
+      box.hidden = !box.firstChild || weekState.tab === 'recent' || weekCardEl.hidden || askWithoutResults;
+    }
+
+    function weekShowTab(tab, user) {
+      weekState.tab = tab;
+      WEEK_TABS.forEach(name => {
+        const active = name === tab;
+        document.getElementById(WEEK_PANES[name]).hidden = !active;
+        const button = document.getElementById('week-tab-' + name);
+        button.setAttribute('aria-selected', active ? 'true' : 'false');
+        button.setAttribute('tabindex', active ? '0' : '-1');
       });
       const week = weekState.week;
-      document.getElementById('week-card-title').textContent = slide === 0 ? 'Your week with Andromity' : 'Activity map';
       const range = week ? shareRangeLabel(week.window, false) : '';
-      document.getElementById('week-card-sub').textContent = slide === 0
-        ? (week ? 'Last 7 days' + (range ? ' · ' + range : '') : '') : 'Last 18 weeks · UTC days';
+      document.getElementById('week-card-sub').textContent = tab === 'week' ? 'Last 7 days' + (range ? ' · ' + range : '')
+        : tab === 'activity' ? 'Last 18 weeks · UTC days' : '';
+      document.getElementById('week-card-all').hidden = tab !== 'recent';
+      document.getElementById('week-card-hide').hidden = tab === 'recent';
+      weekSyncFeedback();
+      weekNoteShown();
       if (user) {
-        document.getElementById('week-card-live').textContent = (slide === 0 ? 'Your week' : 'Activity map') + ', slide ' + (slide + 1) + ' of 2';
-        if (slide === 1 && !weekState.activityNoted) {
+        document.getElementById('week-card-live').textContent = WEEK_TAB_NAMES[tab];
+        if (tab === 'activity' && !weekState.activityNoted) {
           weekState.activityNoted = true;
           vscode.postMessage({ type: 'week_card_event', event: 'slide_activity' });
         }
       }
     }
 
-    function weekGo(index, user) {
-      if (user) { weekState.userMoved = true; weekPauseAuto(); }
-      weekSetSlide((index + 2) % 2, user);
+    function weekGo(tab, user) {
+      if (user) { weekState.userMoved = true; weekState.tabBy = 'user'; weekPauseAuto(); }
+      weekShowTab(tab, user);
     }
 
     function weekPauseAuto() {
@@ -228,23 +346,22 @@ export function getWeekCardScript(): string {
       weekState.autoLeft = Math.max(1000, weekState.autoLeft - (Date.now() - weekState.autoSince));
     }
     function weekResumeAuto() {
-      if (weekState.autoDone || weekState.userMoved || weekState.autoTimer || weekState.hovering || weekState.focused) return;
+      if (!weekState.autoArmed || weekState.autoDone || weekState.userMoved || weekState.autoTimer || weekState.hovering || weekState.focused) return;
       weekState.autoSince = Date.now();
       weekState.autoTimer = setTimeout(weekAutoFire, weekState.autoLeft);
     }
     function weekScheduleAuto() {
-      if (weekState.autoDone || weekState.userMoved || weekState.autoTimer || weekCardEl.hidden) return;
-      if (weekCardEl.classList.contains('is-single')) return;
+      if (!weekState.autoArmed || weekState.autoDone || weekState.userMoved || weekState.autoTimer || weekCardEl.hidden) return;
       if (weekReducedMotion()) { weekState.autoDone = true; return; }
       weekResumeAuto();
     }
     function weekAutoFire() {
       weekState.autoTimer = 0;
-      if (weekState.autoDone || weekState.userMoved || weekCardEl.classList.contains('is-single')) return;
-      if (weekReducedMotion() || !weekHomeVisible()) { weekState.autoDone = true; return; }
+      if (weekState.autoDone || weekState.userMoved || !weekState.autoArmed) return;
+      if (weekReducedMotion() || !weekHomeVisible() || weekShareOpen()) { weekState.autoDone = true; return; }
       if (document.hidden) { weekState.autoLeft = WEEK_AUTO_MS; weekState.waitVisible = true; return; }
       weekState.autoDone = true;
-      if (weekState.slide === 0) weekSetSlide(1, false);
+      if (weekState.tab === 'week' && !document.getElementById('week-tab-activity').hidden) weekShowTab('activity', false);
     }
 
     function weekShowNote() {
@@ -258,25 +375,23 @@ export function getWeekCardScript(): string {
     function weekSetEnabled(enabled) {
       const wasOn = weekState.enabled === true;
       weekState.enabled = enabled;
-      const note = document.getElementById('week-card-note');
       if (enabled) {
         weekState.hiddenByUser = false;
-        note.hidden = true;
-        document.getElementById('week-card-body').hidden = false;
         if (!wasOn) weekState.status = 'idle';
+        weekLayout();
         weekRequest();
         return;
       }
       weekPauseAuto();
       weekCloseShare();
-      if (weekState.hiddenByUser) { weekShowNote(); return; }
-      weekCardEl.hidden = true;
+      weekLayout();
     }
 
-    function weekRequest() {
+    function weekRequest(engineStarted) {
       if (weekState.enabled !== true || weekState.status === 'loading' || !weekHomeVisible()) return;
       const now = Date.now();
-      if (weekState.status !== 'idle' && now - weekState.requestedAt < (weekState.status === 'error' ? WEEK_RETRY_MS : WEEK_RELOAD_MS)) return;
+      const retryNow = engineStarted === true && weekState.status === 'error';
+      if (!retryNow && weekState.status !== 'idle' && now - weekState.requestedAt < (weekState.status === 'error' ? WEEK_RETRY_MS : WEEK_RELOAD_MS)) return;
       weekState.status = 'loading';
       weekState.requestedAt = now;
       vscode.postMessage({ type: 'week_card_load' });
@@ -284,16 +399,18 @@ export function getWeekCardScript(): string {
 
     function weekReceive(msg) {
       if (weekState.enabled !== true) return;
-      if (!msg.ok || !msg.week) {
+      if (!msg.ok || !msg.week || typeof msg.week !== 'object') {
         weekState.status = 'error';
-        weekCardEl.hidden = true;
+        weekLayout();
         return;
       }
       weekState.status = 'ready';
       weekState.week = msg.week;
       const signature = JSON.stringify(msg.week);
       if (signature !== weekState.signature) { weekState.signature = signature; weekRender(); }
-      weekCardEl.hidden = false;
+      if (msg.open === 'week' && weekHasResults(msg.week)) weekState.pendingOpen = true;
+      weekTryAutoOpen();
+      weekLayout();
       if (msg.feedback !== weekState.step) weekApplyFeedback({ step: msg.feedback });
       weekScheduleAuto();
     }
@@ -332,7 +449,7 @@ export function getWeekCardScript(): string {
         weekAdd(box, weekEl('span', null, msg.notice));
       }
       if (msg.error) box.appendChild(weekEl('span', 'week-feedback-error', msg.error)).setAttribute('role', 'alert');
-      box.hidden = !box.firstChild;
+      weekSyncFeedback();
     }
 
     function weekHide() {
@@ -382,6 +499,8 @@ export function getWeekCardScript(): string {
     function weekOpenShare(opener) {
       const dialog = weekDialog();
       if (!dialog || !weekState.week) return;
+      weekState.userMoved = true;
+      weekPauseAuto();
       weekState.share.opener = opener || null;
       weekRenderShare();
       if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
@@ -428,23 +547,30 @@ export function getWeekCardScript(): string {
         weekResumeAuto();
       });
       document.getElementById('week-card-hide').addEventListener('click', weekHide);
-      document.getElementById('week-prev').addEventListener('click', () => weekGo(weekState.slide - 1, true));
-      document.getElementById('week-next').addEventListener('click', () => weekGo(weekState.slide + 1, true));
-      [0, 1].forEach(position => {
-        const dot = document.getElementById('week-dot-' + position);
-        dot.addEventListener('click', () => weekGo(position, true));
-        dot.addEventListener('keydown', event => {
-          const move = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1
-            : event.key === 'Home' ? -position : event.key === 'End' ? 1 - position : 0;
-          if (!move) return;
+      WEEK_TABS.forEach(name => {
+        const button = document.getElementById('week-tab-' + name);
+        button.addEventListener('click', () => weekGo(name, true));
+        button.addEventListener('keydown', event => {
+          const visible = WEEK_TABS.filter(tab => !document.getElementById('week-tab-' + tab).hidden);
+          const at = visible.indexOf(name);
+          const next = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? (at + 1) % visible.length
+            : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? (at - 1 + visible.length) % visible.length
+            : event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1 : -1;
+          if (next < 0 || at < 0) return;
           event.preventDefault();
-          weekGo(position + move, true);
-          document.getElementById('week-dot-' + weekState.slide).focus();
+          weekGo(visible[next], true);
+          document.getElementById('week-tab-' + visible[next]).focus();
         });
       });
       document.getElementById('week-card-open-settings').addEventListener('click', () => vscode.postMessage({ type: 'open_personalisation' }));
       document.addEventListener('visibilitychange', () => {
-        if (document.hidden || !weekState.waitVisible) return;
+        if (document.hidden) return;
+        if (weekTryAutoOpen()) {
+          weekLayout();
+          weekScheduleAuto();
+        }
+        weekNoteShown();
+        if (!weekState.waitVisible) return;
         weekState.waitVisible = false;
         weekResumeAuto();
       });

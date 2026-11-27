@@ -1,37 +1,36 @@
 import { escapeHtml } from "../webviewSecurity.js";
 
-const CHEVRON_LEFT = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>';
-const CHEVRON_RIGHT = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>';
+const CHEVRON_RIGHT = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>';
 
-/** The home card, between Recent Sessions and the gateway card. Hidden until the page has the numbers; the page fills
- *  both slides with textContent. */
+/** The home card under the starters: Recent sessions, This week and Activity as tabs. Hidden until the page has the
+ *  week's numbers; until then, and whenever the weekly card is off, Recent Sessions stands on its own above it. The page
+ *  moves the Recent Sessions section into the first panel and fills the others with textContent. */
 export function getWeekCardHtml(): string {
-  return `<section class="week-card" id="week-card" aria-roledescription="carousel" aria-label="Your week with Andromity" hidden>
+  return `<section class="week-card" id="week-card" aria-label="Your work" hidden>
           <div class="week-card-body" id="week-card-body">
             <div class="week-card-head">
-              <div class="week-card-titles">
-                <span class="week-card-title" id="week-card-title">Your week with Andromity</span>
-                <span class="week-card-sub" id="week-card-sub"></span>
+              <div class="week-tabs" role="tablist" aria-label="Home" id="week-tabs">
+                <button type="button" class="week-tab" role="tab" id="week-tab-recent" aria-controls="week-pane-recent" aria-selected="false" tabindex="-1">Recent</button>
+                <button type="button" class="week-tab" role="tab" id="week-tab-week" aria-controls="week-slide-week" aria-selected="false" tabindex="-1">This week</button>
+                <button type="button" class="week-tab" role="tab" id="week-tab-activity" aria-controls="week-slide-activity" aria-selected="false" tabindex="-1">Activity</button>
               </div>
-              <button type="button" class="week-card-hide" id="week-card-hide" title="Hide this card. You can turn it back on under Personalisation.">Hide</button>
-            </div>
-            <div class="week-slides">
-              <div class="week-slide is-active" id="week-slide-week" role="group" aria-roledescription="slide" aria-label="1 of 2: Your week"></div>
-              <div class="week-slide" id="week-slide-activity" role="group" aria-roledescription="slide" aria-label="2 of 2: Activity map" aria-hidden="true" inert></div>
-            </div>
-            <div class="week-card-nav" id="week-card-nav">
-              <button type="button" class="week-nav-btn" id="week-prev" aria-label="Previous slide">${CHEVRON_LEFT}</button>
-              <div class="week-dots" role="tablist" aria-label="Choose a slide">
-                <button type="button" class="week-dot is-active" role="tab" id="week-dot-0" aria-controls="week-slide-week" aria-selected="true" aria-label="Your week" tabindex="0"></button>
-                <button type="button" class="week-dot" role="tab" id="week-dot-1" aria-controls="week-slide-activity" aria-selected="false" aria-label="Activity map" tabindex="-1"></button>
+              <span class="week-card-title" id="week-card-title" hidden>Your week with Andromity</span>
+              <div class="week-card-actions">
+                <button type="button" class="week-card-all" id="week-card-all" data-action="view-all-sessions" title="View all sessions in drawer" hidden><span>All</span>${CHEVRON_RIGHT}</button>
+                <button type="button" class="week-card-hide" id="week-card-hide" title="Hide your weekly stats. You can turn them back on under Personalisation.">Hide stats</button>
               </div>
-              <button type="button" class="week-nav-btn" id="week-next" aria-label="Next slide">${CHEVRON_RIGHT}</button>
+            </div>
+            <span class="week-card-sub" id="week-card-sub"></span>
+            <div class="week-panes">
+              <div class="week-pane" id="week-pane-recent" role="tabpanel" aria-labelledby="week-tab-recent" hidden></div>
+              <div class="week-pane" id="week-slide-week" role="tabpanel" aria-labelledby="week-tab-week" hidden></div>
+              <div class="week-pane" id="week-slide-activity" role="tabpanel" aria-labelledby="week-tab-activity" hidden></div>
             </div>
             <div class="week-feedback" id="week-card-feedback" hidden></div>
             <p class="week-sr" id="week-card-live" role="status" aria-live="polite"></p>
           </div>
           <div class="week-card-note" id="week-card-note" hidden>
-            <p id="week-card-note-text" role="status">The weekly card is hidden. Turn it back on under Personalisation.</p>
+            <p id="week-card-note-text" role="status">Your weekly stats are hidden. Turn them back on under Personalisation.</p>
             <button type="button" class="week-btn" id="week-card-open-settings">Open Personalisation</button>
           </div>
         </section>`;

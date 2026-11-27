@@ -887,6 +887,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
 
     function hideZeroState() {
       if (zeroState) zeroState.style.display = 'none';
+      weekHomeHidden();
     }
     function showZeroState() {
       if (zeroState) {
@@ -896,7 +897,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
         zeroState.style.display = 'flex';
         updateOnboardingVisibility();
         setRandomStatement();
-        weekRequest();
+        weekHomeShown();
         if (Array.isArray(allSessions) && allSessions.length > 0) {
           renderHomeRecentSessions(allSessions.filter(s => !s.parent_session));
         }
@@ -3652,6 +3653,14 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
     }
 
     function renderHomeRecentSessions(sessions) {
+      try {
+        renderHomeRecentList(sessions);
+      } finally {
+        weekSyncRecent();
+      }
+    }
+
+    function renderHomeRecentList(sessions) {
       if (!recentSessionsSection || !recentSessionsList) return;
       if (!sessions || sessions.length === 0) {
         recentSessionsSection.style.display = 'none';
@@ -12020,7 +12029,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
         case 'backend_ready': {
           const card = document.getElementById('setup-guide-card');
           if (card) card.style.display = 'none';
-          weekRequest();
+          weekRequest(true);
           break;
         }
 
