@@ -22,6 +22,7 @@ from andromity.core.images import STORED_IMAGE_NAME, prompt_images, stored_image
 from andromity.core.session_context import background_context as _background_context, message_text as _message_text, \
     prompt_as_written, shorten as _shorten
 from andromity.core.tools import collab_action
+from andromity.core.security import classify_allowed_command
 from andromity.config import config, get_config_dir
 from andromity.core.agent import Agent, note_images_skipped, only_unreadable_images
 
@@ -76,7 +77,10 @@ from andromity.core.events import (
 )
 from andromity.core.git_ops import (
     create_pre_edit_snapshot,
-    ensure_git_tracking,
+    create_repository,
+    has_repository,
+    repository_can_be_offered,
+    RepositoryRefusal,
     GIT_MISSING,
     git_available,
     git_went_missing,
@@ -2106,12 +2110,14 @@ class JsonRpcHandler:
                     p_path = Path(session.project_path)
                     if not config.is_trusted(str(p_path)):
                         raise ValueError("Workspace is not trusted")
-                    await asyncio.to_thread(ensure_git_tracking, p_path)
                     snap_hash = await asyncio.to_thread(create_pre_edit_snapshot, p_path)
                     if snap_hash:
                         session._turn_snapshotted = True
                         turn_checkpoint = start_turn_record(session, snap_hash)
                         session.save()
+                    elif (repository_can_be_offered(p_path) and await asyncio.to_thread(git_available)
+                          and not await asyncio.to_thread(has_repository, p_path)):
+                        self.notify("git/noRepository", {"session_id": session_id, "project_path": str(p_path)})
                 except Exception as snap_err:
                     log.debug("Pre-edit snapshot skipped: %s", snap_err)
 
@@ -2593,6 +2599,10 @@ class JsonRpcHandler:
             "pinned_models": config.get_pinned_models(),
             "allowed_commands": self._configured_strings("allowed_commands"),
             "allowed_domains": self._configured_strings("allowed_domains"),
+            "allowed_command_info": [
+                {"value": value, **classify_allowed_command(value)}
+                for value in self._configured_strings("allowed_commands")
+            ],
         }
 
     @staticmethod
@@ -3477,6 +3487,21 @@ class JsonRpcHandler:
             if repo:
                 await asyncio.to_thread(repo.close)
 
+    async def rpc_git_init_repository(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        project_path = params.get("project_path") if isinstance(params, dict) else None
+        if not isinstance(project_path, str) or not project_path.strip() or "\0" in project_path \
+                or not Path(project_path).is_absolute():
+            return {"success": False, "error": "Open a folder first."}
+        if not config.is_trusted(project_path):
+            return {"success": False, "error": "Trust this workspace before creating a repository."}
+        try:
+            root = await asyncio.to_thread(create_repository, project_path, lambda path: config.is_trusted(str(path)))
+        except RepositoryRefusal as exc:
+            return {"success": False, "error": str(exc)}
+        except Exception:
+            log.exception("Creating a repository failed")
+            return {"success": False, "error": "Git couldn't create the repository. Run git init in this folder yourself."}
+        return {"success": True, "repository_root": root}
 
     async def rpc_git_revert_file(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from andromity.core.git_review import revert_file

@@ -2120,9 +2120,9 @@ def _run_terminal_git_check(monkeypatch, project):
     fake = types.SimpleNamespace(_project_path=str(project), call_from_thread=lambda fn, *a, **k: fn(*a, **k),
                                  query_one=lambda kind: Chat())
     monkeypatch.setattr(threading, "excepthook", lambda args: errors.append(args.exc_value))
-    AndromityApp._ensure_git_tracking(fake)
+    AndromityApp._check_git_tracking(fake)
     for thread in threading.enumerate():
-        if thread.name == "git-init":
+        if thread.name == "git-check":
             thread.join(30)
     return shown, errors
 
@@ -2137,12 +2137,15 @@ def test_terminal_git_check_warns_and_does_not_try_to_initialise_when_git_is_mis
 
 
 @pytest.mark.skipif(not REAL_GIT, reason="needs a real git")
-def test_terminal_git_check_initialises_quietly_when_git_is_present(fresh_state, monkeypatch, repo_free_dir):
+def test_terminal_git_check_offers_a_repository_and_never_creates_one(fresh_state, monkeypatch, repo_free_dir):
+    from andromity.config import config
+    monkeypatch.setattr(config, "is_trusted", lambda path: True)
     shown, errors = _run_terminal_git_check(monkeypatch, repo_free_dir)
-    assert errors == [] and len(shown) == 1 and "Git initialized" in shown[0] and "Git not found" not in shown[0]
-    assert (repo_free_dir / ".git").is_dir()
-    shown_again, _ = _run_terminal_git_check(monkeypatch, repo_free_dir)
-    assert shown_again == []
+    assert errors == [] and len(shown) == 1 and "/git-init" in shown[0] and "Git not found" not in shown[0]
+    assert not (repo_free_dir / ".git").exists()
+    monkeypatch.setattr(config, "is_trusted", lambda path: False)
+    shown_untrusted, _ = _run_terminal_git_check(monkeypatch, repo_free_dir)
+    assert shown_untrusted == [] and not (repo_free_dir / ".git").exists()
 
 
 def test_terminal_git_check_warns_when_git_is_findable_but_gitpython_cannot_start_it(fresh_state, monkeypatch, tmp_path, import_attempts):
@@ -2167,14 +2170,16 @@ def test_terminal_git_check_survives_the_app_closing_underneath_it(fresh_state, 
     def closed(*args, **kwargs):
         raise RuntimeError("app is gone")
 
+    from andromity.config import config
+    monkeypatch.setattr(config, "is_trusted", lambda path: True)
     fake = types.SimpleNamespace(_project_path=str(repo_free_dir), call_from_thread=closed, query_one=lambda kind: None)
     monkeypatch.setattr(threading, "excepthook", lambda args: errors.append(args.exc_value))
-    AndromityApp._ensure_git_tracking(fake)
+    AndromityApp._check_git_tracking(fake)
     for thread in threading.enumerate():
-        if thread.name == "git-init":
+        if thread.name == "git-check":
             thread.join(30)
     assert errors == []
-    assert any("ensure_git_tracking failed" in r.getMessage() for r in caplog.records)
+    assert any("Git check failed" in r.getMessage() for r in caplog.records)
     caplog.clear()
 
 

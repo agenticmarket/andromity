@@ -910,7 +910,7 @@ async def rpc(tmp_path, monkeypatch):
     config.set_trusted(str(proj))
     from andromity.core import tools
     monkeypatch.setattr(tools, "_get_project_root", lambda: proj)
-    monkeypatch.setattr(rpc_mod, "ensure_git_tracking", lambda path: None)
+    monkeypatch.setattr(rpc_mod, "has_repository", lambda path: True)
     monkeypatch.setattr(rpc_mod, "create_pre_edit_snapshot", lambda path: None)
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     monkeypatch.setenv("ANDROMITY_NO_TELEMETRY", "1")

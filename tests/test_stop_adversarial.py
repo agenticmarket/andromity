@@ -79,7 +79,7 @@ def title_model(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_snapshots(monkeypatch):
-    monkeypatch.setattr(rpc_mod, "ensure_git_tracking", lambda path: None)
+    monkeypatch.setattr(rpc_mod, "has_repository", lambda path: True)
     monkeypatch.setattr(rpc_mod, "create_pre_edit_snapshot", lambda path: None)
 
 

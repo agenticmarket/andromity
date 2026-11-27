@@ -85,7 +85,9 @@ def _apply_textual_workarounds() -> None:
 
 _apply_textual_workarounds()
 
-COMMANDS = ["/help", "/mode", "/model", "/profile", "/reason", "/update", "/context-menu", "/undo", "/receipt", "/keys", "/settings", "/sessions", "/new", "/rename", "/trust", "/untrust", "/dry-run", "/debug", "/logs", "/clear", "/cron", "/plan", "/mcp", "/skills", "/compact", "/export", "/tips", "/news"]
+COMMANDS = ["/help", "/mode", "/model", "/profile", "/reason", "/update", "/context-menu", "/undo", "/git-init", "/receipt", "/keys", "/settings", "/sessions", "/new", "/rename", "/trust", "/untrust", "/dry-run", "/debug", "/logs", "/clear", "/cron", "/plan", "/mcp", "/skills", "/compact", "/export", "/tips", "/news"]
+NO_REPOSITORY_NOTE = ("[$warning]This folder has no Git repository,[/] so /undo restores the conversation but not files. "
+                      "[dim]Run /git-init to create one: it runs git init and commits the current files.[/dim]")
 
 CSS = """\
 Screen { background: $surface; }
@@ -332,8 +334,7 @@ class AndromityApp(App):
         # is fully mounted and rendered, and run it in a background thread
         # so the UI launch is instantaneous (0 lag).
         self.set_timer(1.0, self._start_background_warmup)
-        # Auto-init git tracking in background (0.5s delay so UI paints first)
-        self.set_timer(0.5, self._ensure_git_tracking)
+        self.set_timer(0.5, self._check_git_tracking)
         # Check for updates and auto-register Windows context menu (2.0s delay)
         self.set_timer(2.0, self._start_background_checks)
         # Start cron scheduler
@@ -462,30 +463,54 @@ class AndromityApp(App):
         except Exception:
             log.debug("Session collaboration event could not be shown", exc_info=True)
 
-    def _ensure_git_tracking(self):
-        """Initialize git repo in the project folder if one doesn't exist.
+    def _check_git_tracking(self):
+        """Warns when Git is missing or the trusted folder has no repository. Never creates one.
         Runs in a background thread so it never blocks the UI."""
         def _job():
             try:
-                from andromity.core.git_ops import GIT_MISSING, ensure_git_tracking, git_available
+                from andromity.core.git_ops import GIT_MISSING, git_available, has_repository, repository_can_be_offered
                 if not git_available():
                     self.call_from_thread(
                         self.query_one(ChatPanel).add_system_message,
                         f"[$warning]Git not found.[/] {GIT_MISSING}",
                     )
                     return
-                _, was_created = ensure_git_tracking(Path(self._project_path))
-                if was_created:
+                project = Path(self._project_path)
+                if (config.is_trusted(str(project)) and repository_can_be_offered(project)
+                        and not has_repository(project)):
                     self.call_from_thread(
                         self.query_one(ChatPanel).add_system_message,
-                        "[$success]Git initialized[/] for this folder. "
-                        "[dim]/undo will now work across all turns, even for newly created files.[/dim]",
+                        NO_REPOSITORY_NOTE,
                         ephemeral=True,
                     )
             except Exception as e:
-                log.warning("ensure_git_tracking failed: %s", e)
-        t = threading.Thread(target=_job, daemon=True, name="git-init")
+                log.warning("Git check failed: %s", e)
+        t = threading.Thread(target=_job, daemon=True, name="git-check")
         t.start()
+
+    def _create_repository(self):
+        chat = self.query_one(ChatPanel)
+        if not config.is_trusted(str(self._project_path)):
+            chat.add_system_message("[yellow]Trust this folder with /trust before creating a repository.[/]")
+            return
+
+        def _job():
+            from andromity.core.git_ops import RepositoryRefusal, create_repository
+            try:
+                root = create_repository(Path(self._project_path).absolute(),
+                                         lambda path: config.is_trusted(str(path)))
+                text = (f"[$success]Created a Git repository[/] in {escape(root)} and committed the current files. "
+                        "[dim]/undo restores files from your next prompt on.[/dim]")
+            except RepositoryRefusal as exc:
+                text = f"[yellow]{escape(str(exc))}[/]"
+            except Exception:
+                log.exception("Creating a repository failed")
+                text = "[yellow]Git couldn't create the repository. Run git init in this folder yourself.[/]"
+            try:
+                self.call_from_thread(chat.add_system_message, text)
+            except Exception:
+                log.debug("The repository result could not be shown", exc_info=True)
+        threading.Thread(target=_job, daemon=True, name="git-init").start()
 
     def _start_background_warmup(self):
         """Pre-import litellm in an isolated daemon worker thread so it never blocks the UI event loop or teardown."""
@@ -1484,10 +1509,9 @@ class AndromityApp(App):
         self.session.turn_key = None
         try:
             def _take_snapshot() -> str | None:
-                from andromity.core.git_ops import ensure_git_tracking, create_pre_edit_snapshot
+                from andromity.core.git_ops import create_pre_edit_snapshot
                 if not config.is_trusted(str(self._project_path)):
                     return None
-                repo, _ = ensure_git_tracking(Path(self._project_path))
                 return create_pre_edit_snapshot(Path(self._project_path))
             snapshot_hash = await asyncio.to_thread(_take_snapshot)
         except Exception as snap_err:
@@ -2360,6 +2384,8 @@ Your output must be:
                 )
         elif command == "/undo":
             self._run_undo()
+        elif command == "/git-init":
+            self._create_repository()
         elif command == "/receipt":
             self.run_worker(self._show_receipt(parts[1].strip() if len(parts) > 1 else ""))
         elif command in ("/tips", "/tip"):
