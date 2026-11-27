@@ -12,9 +12,9 @@ import { ModelInfo, ProviderInfo, IntegrationResult, McpServerConfig, ConnectorI
 import { KEY_TESTS_UNSUPPORTED, PROVIDER_ID_PATTERN, refreshProviderModels, runKeyCheck, supportsKeyTests } from "../server/keyCheck.js";
 import { join } from "path";
 import { existsSync, readFileSync } from "fs";
-import { homedir } from "os";
 import { getUsageScript } from "./usage/usageScript.js";
-import { decodeUsagePng } from "./usage/usageImage.js";
+import { saveShareImage } from "../shareImage/saveShareImage.js";
+import { readWeek } from "../providers/weekCard/weekData.js";
 import { recordFeatureUse } from "../telemetry/featureUsage.js";
 import type { WaitlistController } from "../engagement/waitlistController.js";
 import { DOCS, INTEGRATIONS_URL } from "../docsLinks.js";
@@ -338,6 +338,7 @@ export class SettingsPanel {
               cursorLightAura: vscode.workspace.getConfiguration("andromity.wallpaper").get<boolean>("cursorLightAura", true),
             },
             mascotEnabled: vscodeConfig.get<boolean>("mascotEnabled", true),
+            weekCardEnabled: vscodeConfig.get<boolean>("home.weekCard", true),
           });
 
           return { configData, providers, systemInfo, trustData, permissionMode, vscodeConfig };
@@ -386,6 +387,7 @@ export class SettingsPanel {
             cursorLightAura: vscode.workspace.getConfiguration("andromity.wallpaper").get<boolean>("cursorLightAura", true),
           },
           mascotEnabled: fastRes.vscodeConfig.get<boolean>("mascotEnabled", true),
+          weekCardEnabled: fastRes.vscodeConfig.get<boolean>("home.weekCard", true),
         };
 
         SettingsPanel._cachedState = fullState;
@@ -511,19 +513,12 @@ export class SettingsPanel {
     }
     if (message.type === "export_usage_image") {
       try {
-        const bytes = decodeUsagePng(message.image);
-        const format = ["square", "landscape", "story"].includes(message.format) ? message.format : "square";
-        const kind = ["activity", "daily"].includes(message.kind) ? message.kind : "recap";
-        const target = await vscode.window.showSaveDialog({
-          defaultUri: vscode.Uri.file(join(homedir(), `andromity-${kind}-${format}-${new Date().toISOString().slice(0, 10)}.png`)),
-          filters: { "PNG image": ["png"] },
-          saveLabel: "Save usage image",
-        });
-        if (target) {
-          await vscode.workspace.fs.writeFile(target, bytes);
+        const result = await saveShareImage(message, "Save usage image");
+        if (result === "saved") {
           vscode.window.showInformationMessage("Exported usage image.");
+          if (message.kind === "week") recordFeatureUse("week_card_share_saved", { client: this._rpcClient });
         }
-        this._panel.webview.postMessage({ type: "usage_export_result", success: !!target, cancelled: !target });
+        this._panel.webview.postMessage({ type: "usage_export_result", success: result === "saved", cancelled: result === "cancelled" });
       } catch {
         this._panel.webview.postMessage({ type: "usage_export_result", success: false });
         vscode.window.showErrorMessage("Could not save the usage image. Try again and choose a writable folder.");
@@ -602,6 +597,10 @@ export class SettingsPanel {
       }
       if (message.type === "fetch_usage") {
         this._panel.webview.postMessage({ type: "usage_load_failed", requestId: message.requestId });
+      }
+      if (message.type === "fetch_week") {
+        this._panel.webview.postMessage({ type: "week_loaded", week: { success: false } });
+        return;
       }
       if (message.type === "webview_error") {
         console.error("[SettingsPanel Webview Error]", message);
@@ -1090,6 +1089,13 @@ export class SettingsPanel {
         break;
       }
 
+      case "update_week_card_setting": {
+        const config = vscode.workspace.getConfiguration("andromity");
+        await config.update("home.weekCard", message.enabled === true, vscode.ConfigurationTarget.Global);
+        recordFeatureUse(message.enabled === true ? "week_card_enabled" : "week_card_disabled", { client: this._rpcClient });
+        break;
+      }
+
       case "open_url": {
         if (message.url && typeof message.url === "string" && message.url.startsWith("https://")) {
           vscode.env.openExternal(vscode.Uri.parse(message.url));
@@ -1146,6 +1152,16 @@ export class SettingsPanel {
         } catch (err: any) {
           console.error("[SettingsPanel] Failed to fetch usage:", err);
           this._panel.webview.postMessage({ type: "usage_load_failed", requestId: message.requestId });
+        }
+        break;
+      }
+
+      case "fetch_week": {
+        try {
+          const week = readWeek(await this._rpcClient.call<unknown>("usage.week", {}, 20000));
+          this._panel.webview.postMessage({ type: "week_loaded", week: week || { success: false } });
+        } catch {
+          this._panel.webview.postMessage({ type: "week_loaded", week: { success: false } });
         }
         break;
       }
@@ -3847,7 +3863,7 @@ ${HUB_SEARCH_MARKUP}
 
       <div class="usage-share-bar">
         <p class="setting-desc">Your progress, ready to share. Create a branded image for X or Instagram.</p>
-        <button class="btn" id="usage-share-open">Share usage ↗</button>
+        <div><button class="btn btn-secondary" data-usage-share-kind="week">Share this week ↗</button> <button class="btn" id="usage-share-open">Share usage ↗</button></div>
       </div>
       <p id="usage-status" class="setting-desc" role="status" aria-live="polite"></p>
 
@@ -3911,11 +3927,12 @@ ${HUB_SEARCH_MARKUP}
       <dialog id="usage-share-dialog" class="usage-share-dialog" aria-labelledby="usage-share-title">
         <img id="usage-brand-logo" src="${usageLogoData}" alt="" hidden>
         <div class="usage-share-bar"><h2 id="usage-share-title">Share your progress</h2><button class="btn btn-secondary" id="usage-share-close" aria-label="Close share preview">Close</button></div>
-        <p class="setting-desc">Only aggregate stats appear. Session names, project paths, prompts, and account details stay private.</p>
+        <p class="setting-desc">Only aggregate stats appear. Session names, project paths, prompts, and account details stay private. Project names appear on the weekly card only if you tick the box.</p>
         <div class="usage-share-controls">
-          <label>Card <select id="usage-share-kind"><option value="recap">Usage recap</option><option value="activity">Activity & streaks</option><option value="daily">Daily token chart</option></select></label>
+          <label>Card <select id="usage-share-kind"><option value="recap">Usage recap</option><option value="activity">Activity & streaks</option><option value="daily">Daily token chart</option><option value="week">This week's work</option></select></label>
           <label>Format <select id="usage-share-format"><option value="square">Square · 1080 × 1080</option><option value="landscape">X · 1200 × 675</option><option value="story">Story · 1080 × 1920</option></select></label>
-          <label><input type="checkbox" id="usage-share-cost"> Include estimated cost</label>
+          <label id="usage-share-cost-label"><input type="checkbox" id="usage-share-cost"> Include estimated cost</label>
+          <label id="usage-share-projects-label" hidden><input type="checkbox" id="usage-share-projects"> Show project names</label>
         </div>
         <div class="usage-share-preview-wrap"><img id="usage-share-preview" alt="Preview of your Andromity usage image"></div>
         <div class="usage-share-bar"><span class="setting-desc">Save the PNG, then attach it to your post.</span><div><button class="btn btn-secondary" id="usage-share-caption">Copy caption</button> <button class="btn" id="usage-share-save">Save PNG</button></div></div>
@@ -4154,6 +4171,26 @@ ${HUB_SEARCH_MARKUP}
               <div>
                 <div class="setting-label" style="font-weight: 500;">Enable Mascot Companion</div>
                 <div class="setting-desc">Toggle the animated pixel-art pet on/off in the chat sidebar. Click the pet in chat to interact with it! (Shortcut: type <code>/pet</code> in chat).</div>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <!-- Weekly stats on the home view -->
+        <div class="settings-card">
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;">
+            <div>
+              <div class="setting-label">Weekly stats on the home view</div>
+              <div class="setting-desc">The This week and Activity tabs next to Recent Sessions in the chat. The numbers come from turn receipts that code writes from Andromity's own records, and they stay on this computer unless you share an image.</div>
+            </div>
+            <span class="badge green" id="week-card-status-badge">Shown</span>
+          </div>
+          <div style="margin-top: 10px;">
+            <label class="checkbox-row">
+              <input type="checkbox" id="setting-week-card-enabled" checked>
+              <div>
+                <div class="setting-label" style="font-weight: 500;">Show This week and Activity</div>
+                <div class="setting-desc">Turn it off and Recent Sessions shows on its own, and nothing is read to build the stats. Hide stats on the card does the same.</div>
               </div>
             </label>
           </div>
@@ -4888,6 +4925,22 @@ SOFTWARE.</pre>
       });
     }
 
+    const checkWeekCard = document.getElementById("setting-week-card-enabled");
+    const weekCardStatusBadge = document.getElementById("week-card-status-badge");
+
+    function updateWeekCardStatus(enabled) {
+      if (!weekCardStatusBadge) return;
+      weekCardStatusBadge.className = enabled ? "badge green" : "badge";
+      weekCardStatusBadge.textContent = enabled ? "Shown" : "Hidden";
+    }
+
+    if (checkWeekCard) {
+      checkWeekCard.addEventListener("change", () => {
+        updateWeekCardStatus(checkWeekCard.checked);
+        vscode.postMessage({ type: "update_week_card_setting", enabled: checkWeekCard.checked });
+      });
+    }
+
     const checkWpEnabled = document.getElementById("setting-wallpaper-enabled");
     const selectWpRipple = document.getElementById("setting-wallpaper-ripple");
     const checkWpAsterisks = document.getElementById("setting-wallpaper-asterisks");
@@ -5217,6 +5270,10 @@ SOFTWARE.</pre>
         checkMascotEnabled.checked = msg.mascotEnabled;
         updateMascotStatusBadge(msg.mascotEnabled);
       }
+      if (typeof msg.weekCardEnabled === 'boolean' && checkWeekCard) {
+        checkWeekCard.checked = msg.weekCardEnabled;
+        updateWeekCardStatus(msg.weekCardEnabled);
+      }
 
       const sys = msg.systemInfo || {};
       if (sys.version) setEl("diag-version", "v" + sys.version);
@@ -5351,6 +5408,10 @@ SOFTWARE.</pre>
           document.getElementById('usage-share-save').disabled = false;
           if (msg.success) document.getElementById('usage-share-dialog').close();
           document.getElementById('usage-share-status').textContent = msg.success ? 'PNG saved. Ready to post!' : msg.cancelled ? 'Save cancelled.' : 'Could not save the PNG. Try another folder.';
+          break;
+        }
+        case "week_loaded": {
+          consumeUsageWeek(msg.week);
           break;
         }
         case "usage_caption_copied": {

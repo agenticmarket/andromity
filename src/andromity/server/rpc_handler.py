@@ -3106,6 +3106,11 @@ class JsonRpcHandler:
                 "by_provider": {},
             }
 
+    async def rpc_usage_week(self, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The last seven days of work from turn receipts, with per-day activity for the home view's map."""
+        from andromity.core.week_summary import week_summary
+        return await asyncio.to_thread(week_summary)
+
     async def rpc_config_set_api_key(self, params: Dict[str, Any]) -> Dict[str, Any]:
         provider = params.get("provider")
         api_key = params.get("api_key", "")

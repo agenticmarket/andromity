@@ -1,5 +1,9 @@
 import * as vscode from "vscode";
+import { existsSync, readFileSync } from "fs";
+import { join } from "path";
 import { getNonce } from "../webviewSecurity.js";
+import { getWeekCardHtml, getWeekShareDialogHtml } from "../weekCard/weekCardHtml.js";
+import { getWeekCardStyles } from "../weekCard/weekCardStyles.js";
 import { getChatStyles } from "./chatStyles.js";
 import { getChatActivityStyles } from "./chatActivityStyles.js";
 import { getChatPolishStyles } from "./chatPolishStyles.js";
@@ -73,6 +77,21 @@ export function getProfileSvg(profile?: string): string {
 
 export { getNonce };
 
+let brandLogoData: string | undefined;
+
+/** The Andromity icon as a data URI, so share images drawn on a canvas stay exportable. Empty when it can't be read. */
+function brandLogo(extensionUri: vscode.Uri): string {
+  if (brandLogoData === undefined) {
+    try {
+      const logoPath = join(extensionUri.fsPath, "media", "icon.png");
+      brandLogoData = existsSync(logoPath) ? "data:image/png;base64," + readFileSync(logoPath).toString("base64") : "";
+    } catch {
+      brandLogoData = "";
+    }
+  }
+  return brandLogoData;
+}
+
 export function getChatViewHtml(webview: vscode.Webview, extensionUri: vscode.Uri, state: ChatViewState): string {
   const nonce = getNonce();
   const doneAudioUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "done.wav"));
@@ -82,7 +101,7 @@ export function getChatViewHtml(webview: vscode.Webview, extensionUri: vscode.Ur
   // Codicons: resolve the TTF font to a webview URI so @font-face src works correctly
   // inside the isolated vscode-webview:// iframe (relative URLs in codicon.css won't resolve).
   const codiconFontUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "codicon.ttf"));
-  const styles = getChatStyles() + "\n" + getChatActivityStyles() + "\n" + getChatPolishStyles();
+  const styles = getChatStyles() + "\n" + getChatActivityStyles() + "\n" + getChatPolishStyles() + "\n" + getWeekCardStyles();
   const activityScript = getChatActivityScript();
   const clientScript = getChatClientScript(sidebarIconUri.toString(), state);
   const ambientScript = getChatAmbientScript(defaultWallpaperUri, state.wallpaperConfig);
@@ -742,6 +761,8 @@ ${state.actionRail === true ? getActionRailHtml() : ""}
           </div>
         </div>
 
+        ${getWeekCardHtml()}
+
         <div class="zero-gateway-banner" id="zero-gateway-banner">
           <div class="zero-gateway-info">
             <span class="zero-gateway-pulse"></span>
@@ -1256,6 +1277,8 @@ ${state.actionRail === true ? getActionRailHtml() : ""}
     </div>
   </div>
 
+
+  ${getWeekShareDialogHtml(brandLogo(extensionUri))}
 
   <script nonce="${nonce}" src="${markedScriptUri}"></script>
   <script nonce="${nonce}">

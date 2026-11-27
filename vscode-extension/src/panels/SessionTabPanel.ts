@@ -31,6 +31,7 @@ import { wakeSessionForQuestion } from "../collabActions.js";
 import { recordNextStepEvent } from "../nextSteps.js";
 import { handleFeedbackMessage } from "../engagement/feedbackWebview.js";
 import { WAITLIST_MESSAGES } from "../engagement/waitlistController.js";
+import { WEEK_CARD_MESSAGES } from "../providers/weekCard/weekCardController.js";
 import { checkSessionForNavigation } from "../sessionNavigation.js";
 import { confirmAndOpenLink } from "../linkOpener.js";
 
@@ -425,6 +426,8 @@ export class SessionTabPanel {
       this._postMessage(airGapPillMessage());
       const waitlist = this._viewProvider.waitlist;
       if (waitlist) this._postMessage(waitlist.stateMessage());
+      const weekCard = this._viewProvider.weekCard;
+      if (weekCard) this._postMessage(weekCard.configMessage());
       this._sidePanelFeed.refresh();
       void this._viewProvider.getWorkspaceIndex().then((index) => {
         this._postMessage({ type: "workspace_files_updated", files: index.files, dirs: index.dirs });
@@ -611,6 +614,11 @@ export class SessionTabPanel {
 
     if (WAITLIST_MESSAGES.has(message.type)) {
       await this._viewProvider?.waitlist?.handleMessage(message, (reply) => this._postMessage(reply));
+      return;
+    }
+
+    if (WEEK_CARD_MESSAGES.has(message.type)) {
+      await this._viewProvider?.weekCard?.handleMessage(message, (reply) => this._postMessage(reply));
       return;
     }
 

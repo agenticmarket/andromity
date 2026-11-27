@@ -10,6 +10,8 @@ import { getToolTargetsScript } from "./toolTargets.js";
 import { getStreamingRenderScript } from "./streamingRender.js";
 import { getTurnRailScript } from "./turnRail.js";
 import { getActionRailScript } from "./actionRail.js";
+import { getShareCanvasScript } from "../../shareImage/shareCanvasScript.js";
+import { getWeekCardScript } from "../weekCard/weekCardScript.js";
 import { DOCS } from "../../docsLinks.js";
 import { SHELL_LANGUAGES } from "../../integrations/shellLanguages.js";
 import { normalizeSidePanelPreferences } from "../../sidePanelPreferences.js";
@@ -37,6 +39,8 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
     window.__vscodeApi = vscode;
     const sidebarIconUri = ${scriptJson(sidebarIconUri)};
     const extensionVersion = ${scriptJson(state.extensionVersion || '0.2.15')};
+    ${getShareCanvasScript()}
+    ${getWeekCardScript()}
 
     window.onerror = function(msg, url, lineNo, columnNo, error) {
       console.error("[Andromity Webview Error]", msg, lineNo, columnNo, error);
@@ -883,6 +887,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
 
     function hideZeroState() {
       if (zeroState) zeroState.style.display = 'none';
+      weekHomeHidden();
     }
     function showZeroState() {
       if (zeroState) {
@@ -892,6 +897,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
         zeroState.style.display = 'flex';
         updateOnboardingVisibility();
         setRandomStatement();
+        weekHomeShown();
         if (Array.isArray(allSessions) && allSessions.length > 0) {
           renderHomeRecentSessions(allSessions.filter(s => !s.parent_session));
         }
@@ -3647,6 +3653,14 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
     }
 
     function renderHomeRecentSessions(sessions) {
+      try {
+        renderHomeRecentList(sessions);
+      } finally {
+        weekSyncRecent();
+      }
+    }
+
+    function renderHomeRecentList(sessions) {
       if (!recentSessionsSection || !recentSessionsList) return;
       if (!sessions || sessions.length === 0) {
         recentSessionsSection.style.display = 'none';
@@ -11842,6 +11856,14 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
           setWaitlistState(msg.joined === true, msg.offered === true);
           break;
 
+        case 'week_card_config':
+        case 'week_card_data':
+        case 'week_card_feedback_state':
+        case 'week_card_image_result':
+        case 'week_card_caption_result':
+          weekCardMessage(msg);
+          break;
+
         case 'waitlist_form':
           openWaitlistForm(msg);
           break;
@@ -12007,6 +12029,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
         case 'backend_ready': {
           const card = document.getElementById('setup-guide-card');
           if (card) card.style.display = 'none';
+          weekRequest(true);
           break;
         }
 
