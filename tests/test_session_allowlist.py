@@ -81,3 +81,40 @@ def test_clean_project_andromity_gitignore(tmp_path, monkeypatch):
     internal_content = internal_gi.read_text(encoding="utf-8")
     assert "cron_runs/" in internal_content
     assert "*.tmp" in internal_content
+
+
+def test_many_sessions_for_one_project_open_its_repository_at_most_twice(tmp_path, monkeypatch):
+    from andromity.config import config
+    from andromity.core import git_ops
+
+    project_dir = tmp_path / "busy_proj"
+    project_dir.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=project_dir, check=True, capture_output=True)
+    monkeypatch.setattr(config, "is_trusted", lambda path: True)
+    opened = []
+    real_get_repo = git_ops.get_repo
+    monkeypatch.setattr(git_ops, "get_repo", lambda path=None: opened.append(path) or real_get_repo(path))
+
+    for index in range(25):
+        Session(session_id=f"busy-{index}", project_path=str(project_dir))
+
+    assert len(opened) <= 2, f"the repository was opened {len(opened)} times for 25 sessions"
+    assert ".andromity/" in (project_dir / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+
+
+def test_a_folder_without_git_is_never_opened_with_gitpython(tmp_path, monkeypatch):
+    from andromity.config import config
+    from andromity.core import git_ops
+
+    project_dir = tmp_path / "plain_proj"
+    project_dir.mkdir()
+    monkeypatch.setattr(config, "is_trusted", lambda path: True)
+    monkeypatch.setattr(git_ops, "_has_git_entry", lambda path: False)
+    opened = []
+    monkeypatch.setattr(git_ops, "get_repo", lambda path=None: opened.append(path))
+
+    for index in range(5):
+        Session(session_id=f"plain-{index}", project_path=str(project_dir))
+
+    assert opened == []
+    assert not (project_dir / ".git").exists()
