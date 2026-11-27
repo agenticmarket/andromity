@@ -2328,7 +2328,7 @@ CORE_TOOLS = [
         "type": "function",
         "function": {
             "name": "spawn_subagent",
-            "description": "Spawn a specialized sub-agent for a delegated subtask (e.g. search, coder, reviewer, analyst). Returns a structured, compressed summary.",
+            "description": "Spawn a specialized sub-agent for a delegated subtask (e.g. search, coder, reviewer, analyst, or a long independent test run). Returns a structured, compressed summary.",
             "parameters": {
                 "type": "object",
                 "properties": {

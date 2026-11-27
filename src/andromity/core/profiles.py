@@ -484,7 +484,8 @@ def _tool_guidance(tools: Set[str]) -> str:
     if _offers(tools, "spawn_subagent"):
         lines.append(
             "- Use `spawn_subagent` for independent, bounded work that can run in parallel or would flood your "
-            "context (broad searches, large logs, auditing a subsystem). Do not use it for quick lookups, work that "
+            "context (broad searches, large logs, auditing a subsystem, long independent test runs). Do not use it "
+            "for quick lookups, work that "
             "needs the user, or results you need right away. Roles: `search` (web and docs), `coder` (a "
             "self-contained piece of implementation), `reviewer` (read-only audit), `analyst` (compare, summarize, "
             "plan), `general` (anything else)."
