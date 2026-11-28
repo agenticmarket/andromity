@@ -22,6 +22,7 @@ from andromity.core.images import STORED_IMAGE_NAME, prompt_images, stored_image
 from andromity.core.session_context import background_context as _background_context, message_text as _message_text, \
     prompt_as_written, shorten as _shorten
 from andromity.core.tools import collab_action
+from andromity.core.security import classify_allowed_command
 from andromity.config import config, get_config_dir
 from andromity.core.agent import Agent, note_images_skipped, only_unreadable_images
 
@@ -76,7 +77,15 @@ from andromity.core.events import (
 )
 from andromity.core.git_ops import (
     create_pre_edit_snapshot,
-    ensure_git_tracking,
+    create_repository,
+    has_repository,
+    repository_can_be_offered,
+    RepositoryRefusal,
+    GIT_MISSING,
+    git_available,
+    git_went_missing,
+    is_git_not_found,
+    without_repository,
     get_repo,
     restore_snapshot,
     list_snapshots,
@@ -557,11 +566,16 @@ class JsonRpcHandler:
             return JsonRpcResponse.err(request.id, INTERNAL_ERROR, str(e))
         except Exception as e:
             log.exception("Error executing RPC method %s: %s", request.method, e)
+            git_missing = is_git_not_found(e)
+            if git_missing:
+                git_went_missing()
             if request.is_notification():
                 return None
             err_msg = str(e)
+            if git_missing:
+                err_msg = GIT_MISSING
             # Prevent leaking local system usernames, file paths, or raw DB operational queries
-            if (
+            elif (
                 "OperationalError" in type(e).__name__
                 or "sqlite3" in type(e).__name__.lower()
                 or "\\Users\\" in err_msg
@@ -1206,7 +1220,7 @@ class JsonRpcHandler:
         rollback_msg = "Conversation restored; no file checkpoint available."
         if records:
             if not repo:
-                return {"success": False, "error": "The repository is unavailable. No conversation messages were removed."}
+                return {"success": False, "error": without_repository("The repository is unavailable.") + " No conversation messages were removed."}
             try:
                 from andromity.core.git_ops import rollback_recorded_turns, run_restoration
                 root = str(Path(repo.working_tree_dir).resolve())
@@ -2096,12 +2110,14 @@ class JsonRpcHandler:
                     p_path = Path(session.project_path)
                     if not config.is_trusted(str(p_path)):
                         raise ValueError("Workspace is not trusted")
-                    await asyncio.to_thread(ensure_git_tracking, p_path)
                     snap_hash = await asyncio.to_thread(create_pre_edit_snapshot, p_path)
                     if snap_hash:
                         session._turn_snapshotted = True
                         turn_checkpoint = start_turn_record(session, snap_hash)
                         session.save()
+                    elif (repository_can_be_offered(p_path) and await asyncio.to_thread(git_available)
+                          and not await asyncio.to_thread(has_repository, p_path)):
+                        self.notify("git/noRepository", {"session_id": session_id, "project_path": str(p_path)})
                 except Exception as snap_err:
                     log.debug("Pre-edit snapshot skipped: %s", snap_err)
 
@@ -2583,6 +2599,10 @@ class JsonRpcHandler:
             "pinned_models": config.get_pinned_models(),
             "allowed_commands": self._configured_strings("allowed_commands"),
             "allowed_domains": self._configured_strings("allowed_domains"),
+            "allowed_command_info": [
+                {"value": value, **classify_allowed_command(value)}
+                for value in self._configured_strings("allowed_commands")
+            ],
         }
 
     @staticmethod
@@ -3096,6 +3116,11 @@ class JsonRpcHandler:
                 "by_provider": {},
             }
 
+    async def rpc_usage_week(self, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The last seven days of work from turn receipts, with per-day activity for the home view's map."""
+        from andromity.core.week_summary import week_summary
+        return await asyncio.to_thread(week_summary)
+
     async def rpc_config_set_api_key(self, params: Dict[str, Any]) -> Dict[str, Any]:
         provider = params.get("provider")
         api_key = params.get("api_key", "")
@@ -3181,6 +3206,7 @@ class JsonRpcHandler:
             "tools_count": len(tools),
             "tools": tools,
             "active_sessions": len(self._active_sessions),
+            "git_available": await asyncio.to_thread(git_available),
         }
 
     # ── Trust & Security ────────────────────────────────────────────────────────
@@ -3291,10 +3317,14 @@ class JsonRpcHandler:
         try:
             if not repo:
                 return {"is_git": False, "branch": None, "dirty": False, "files": []}
-            entries = await asyncio.to_thread(status_entries, repo)
             project = Path(params.get("project_path") or Path.cwd()).resolve()
-            entries = [entry for entry in entries
-                       if (Path(repo.working_tree_dir) / entry["path"]).resolve().is_relative_to(project)]
+
+            def _project_entries():
+                return [entry for entry in status_entries(repo)
+                        if (Path(repo.working_tree_dir) / entry["path"]).resolve().is_relative_to(project)]
+
+            # Resolving paths touches the disk, so it must not run on the event loop.
+            entries = await asyncio.to_thread(_project_entries)
             branch = "detached"
             try:
                 branch = repo.active_branch.name
@@ -3328,7 +3358,7 @@ class JsonRpcHandler:
         repo = self._review_repo(params)
         try:
             if not repo:
-                raise ValueError("Not a Git repository.")
+                raise ValueError(without_repository("Not a Git repository."))
             self._review_file_path(repo, params)
             return {"content": await asyncio.to_thread(show_file, repo, params.get("path", ""), params.get("ref", "HEAD"))}
         finally:
@@ -3349,7 +3379,7 @@ class JsonRpcHandler:
             return None, None, "Trust this workspace to review its turns."
         repo = get_repo(Path(session.project_path))
         if repo is None:
-            return None, None, "This folder isn't a git repository, so turns have no snapshots."
+            return None, None, without_repository("This folder isn't a git repository, so turns have no snapshots.")
         return session, repo, None
 
     async def rpc_pr_provenance(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -3363,7 +3393,7 @@ class JsonRpcHandler:
             return {"success": False, "error": "Trust this workspace to match its turns."}
         repo = get_repo(Path(project))
         if repo is None:
-            return {"success": False, "error": "This folder isn't a git repository."}
+            return {"success": False, "error": without_repository("This folder isn't a git repository.")}
 
         def _sessions():
             stored = Session.list_sessions(project, limit=200)
@@ -3445,14 +3475,33 @@ class JsonRpcHandler:
         from andromity.core.git_review import numstat
         repo = self._review_repo(params)
         try:
-            stats = await asyncio.to_thread(numstat, repo) if repo else {}
             project = Path(params.get("project_path") or Path.cwd()).resolve()
-            return {"files": {name: value for name, value in stats.items()
-                              if (Path(repo.working_tree_dir) / name).resolve().is_relative_to(project)}}
+
+            def _project_stats():
+                return {name: value for name, value in numstat(repo).items()
+                        if (Path(repo.working_tree_dir) / name).resolve().is_relative_to(project)}
+
+            # Resolving paths touches the disk, so it must not run on the event loop.
+            return {"files": await asyncio.to_thread(_project_stats) if repo else {}}
         finally:
             if repo:
                 await asyncio.to_thread(repo.close)
 
+    async def rpc_git_init_repository(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        project_path = params.get("project_path") if isinstance(params, dict) else None
+        if not isinstance(project_path, str) or not project_path.strip() or "\0" in project_path \
+                or not Path(project_path).is_absolute():
+            return {"success": False, "error": "Open a folder first."}
+        if not config.is_trusted(project_path):
+            return {"success": False, "error": "Trust this workspace before creating a repository."}
+        try:
+            root = await asyncio.to_thread(create_repository, project_path, lambda path: config.is_trusted(str(path)))
+        except RepositoryRefusal as exc:
+            return {"success": False, "error": str(exc)}
+        except Exception:
+            log.exception("Creating a repository failed")
+            return {"success": False, "error": "Git couldn't create the repository. Run git init in this folder yourself."}
+        return {"success": True, "repository_root": root}
 
     async def rpc_git_revert_file(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from andromity.core.git_review import revert_file
@@ -3460,7 +3509,7 @@ class JsonRpcHandler:
         repo = self._review_repo(params, mutate=True)
         try:
             if not repo:
-                raise ValueError("Not a Git repository. No files were changed.")
+                raise ValueError(without_repository("Not a Git repository.") + " No files were changed.")
             self._review_file_path(repo, params)
             root = str(Path(repo.working_tree_dir).resolve())
             self._git_mutating_roots.add(root)

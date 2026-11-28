@@ -12,9 +12,9 @@ import { ModelInfo, ProviderInfo, IntegrationResult, McpServerConfig, ConnectorI
 import { KEY_TESTS_UNSUPPORTED, PROVIDER_ID_PATTERN, refreshProviderModels, runKeyCheck, supportsKeyTests } from "../server/keyCheck.js";
 import { join } from "path";
 import { existsSync, readFileSync } from "fs";
-import { homedir } from "os";
 import { getUsageScript } from "./usage/usageScript.js";
-import { decodeUsagePng } from "./usage/usageImage.js";
+import { saveShareImage } from "../shareImage/saveShareImage.js";
+import { readWeek } from "../providers/weekCard/weekData.js";
 import { recordFeatureUse } from "../telemetry/featureUsage.js";
 import type { WaitlistController } from "../engagement/waitlistController.js";
 import { DOCS, INTEGRATIONS_URL } from "../docsLinks.js";
@@ -338,6 +338,7 @@ export class SettingsPanel {
               cursorLightAura: vscode.workspace.getConfiguration("andromity.wallpaper").get<boolean>("cursorLightAura", true),
             },
             mascotEnabled: vscodeConfig.get<boolean>("mascotEnabled", true),
+            weekCardEnabled: vscodeConfig.get<boolean>("home.weekCard", true),
           });
 
           return { configData, providers, systemInfo, trustData, permissionMode, vscodeConfig };
@@ -386,6 +387,7 @@ export class SettingsPanel {
             cursorLightAura: vscode.workspace.getConfiguration("andromity.wallpaper").get<boolean>("cursorLightAura", true),
           },
           mascotEnabled: fastRes.vscodeConfig.get<boolean>("mascotEnabled", true),
+          weekCardEnabled: fastRes.vscodeConfig.get<boolean>("home.weekCard", true),
         };
 
         SettingsPanel._cachedState = fullState;
@@ -511,19 +513,12 @@ export class SettingsPanel {
     }
     if (message.type === "export_usage_image") {
       try {
-        const bytes = decodeUsagePng(message.image);
-        const format = ["square", "landscape", "story"].includes(message.format) ? message.format : "square";
-        const kind = ["activity", "daily"].includes(message.kind) ? message.kind : "recap";
-        const target = await vscode.window.showSaveDialog({
-          defaultUri: vscode.Uri.file(join(homedir(), `andromity-${kind}-${format}-${new Date().toISOString().slice(0, 10)}.png`)),
-          filters: { "PNG image": ["png"] },
-          saveLabel: "Save usage image",
-        });
-        if (target) {
-          await vscode.workspace.fs.writeFile(target, bytes);
+        const result = await saveShareImage(message, "Save usage image");
+        if (result === "saved") {
           vscode.window.showInformationMessage("Exported usage image.");
+          if (message.kind === "week") recordFeatureUse("week_card_share_saved", { client: this._rpcClient });
         }
-        this._panel.webview.postMessage({ type: "usage_export_result", success: !!target, cancelled: !target });
+        this._panel.webview.postMessage({ type: "usage_export_result", success: result === "saved", cancelled: result === "cancelled" });
       } catch {
         this._panel.webview.postMessage({ type: "usage_export_result", success: false });
         vscode.window.showErrorMessage("Could not save the usage image. Try again and choose a writable folder.");
@@ -602,6 +597,10 @@ export class SettingsPanel {
       }
       if (message.type === "fetch_usage") {
         this._panel.webview.postMessage({ type: "usage_load_failed", requestId: message.requestId });
+      }
+      if (message.type === "fetch_week") {
+        this._panel.webview.postMessage({ type: "week_loaded", week: { success: false } });
+        return;
       }
       if (message.type === "webview_error") {
         console.error("[SettingsPanel Webview Error]", message);
@@ -885,9 +884,12 @@ export class SettingsPanel {
         break;
       }
 
-      case "forget_approval": {
+      case "forget_approval":
+      case "forget_approvals": {
         const key = message.kind === "command" ? "allowed_commands" : message.kind === "domain" ? "allowed_domains" : null;
-        if (!key || typeof message.value !== "string") break;
+        const requested: unknown = message.type === "forget_approvals" ? message.values : [message.value];
+        if (!key || !Array.isArray(requested) || requested.length === 0 || !requested.every((v: unknown) => typeof v === "string")) break;
+        const removing = new Set<string>(requested as string[]);
         const previous = this._approvalRemovals;
         let release = () => {};
         this._approvalRemovals = new Promise<void>((resolve) => { release = resolve; });
@@ -896,7 +898,7 @@ export class SettingsPanel {
           const current = await this._rpcClient.call<any>("config.get", {});
           const remembered = current?.[key];
           if (!Array.isArray(remembered)) throw new Error("the current list could not be read");
-          const next = remembered.filter((entry: unknown) => entry !== message.value);
+          const next = remembered.filter((entry: unknown) => !(typeof entry === "string" && removing.has(entry)));
           await this._rpcClient.call("config.set", { section: "default", key, value: next });
           await this.loadData(true);
         } catch (err: any) {
@@ -1090,6 +1092,13 @@ export class SettingsPanel {
         break;
       }
 
+      case "update_week_card_setting": {
+        const config = vscode.workspace.getConfiguration("andromity");
+        await config.update("home.weekCard", message.enabled === true, vscode.ConfigurationTarget.Global);
+        recordFeatureUse(message.enabled === true ? "week_card_enabled" : "week_card_disabled", { client: this._rpcClient });
+        break;
+      }
+
       case "open_url": {
         if (message.url && typeof message.url === "string" && message.url.startsWith("https://")) {
           vscode.env.openExternal(vscode.Uri.parse(message.url));
@@ -1146,6 +1155,16 @@ export class SettingsPanel {
         } catch (err: any) {
           console.error("[SettingsPanel] Failed to fetch usage:", err);
           this._panel.webview.postMessage({ type: "usage_load_failed", requestId: message.requestId });
+        }
+        break;
+      }
+
+      case "fetch_week": {
+        try {
+          const week = readWeek(await this._rpcClient.call<unknown>("usage.week", {}, 20000));
+          this._panel.webview.postMessage({ type: "week_loaded", week: week || { success: false } });
+        } catch {
+          this._panel.webview.postMessage({ type: "week_loaded", week: { success: false } });
         }
         break;
       }
@@ -2747,6 +2766,65 @@ export class SettingsPanel {
     .badge.purple { background: var(--tag-purple-bg); color: var(--tag-purple-fg); }
     .badge.orange { background: var(--tag-orange-bg); color: var(--tag-orange-fg); }
 
+    .ap-root { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .ap-how { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
+    .ap-how summary { cursor: pointer; width: max-content; }
+    .ap-how summary:hover { color: var(--text); }
+    .ap-how ul { margin: 6px 0 0 18px; display: flex; flex-direction: column; gap: 4px; }
+    .ap-how b { color: var(--text); font-weight: 600; }
+    .ap-how code, .ap-root code { font-family: var(--font-mono); font-size: 11.5px; background: rgba(var(--tint), 0.08); padding: 0 4px; }
+    .ap-summary { display: flex; flex-wrap: wrap; gap: 6px; }
+    .ap-summary:empty { display: none; }
+    .ap-body { display: flex; flex-direction: column; gap: 8px; }
+    .ap-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 500; padding: 1px 8px; white-space: nowrap; background: rgba(var(--tint), 0.08); color: var(--text-muted); }
+    .ap-pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .ap-pill.code { background: rgba(248, 81, 73, 0.15); color: #f85149; }
+    .ap-pill.scripts { background: var(--tag-orange-bg); color: var(--tag-orange-fg); }
+    .ap-pill.changes { background: var(--tag-purple-bg); color: var(--tag-purple-fg); }
+    .ap-pill.reads { background: var(--tag-green-bg); color: var(--tag-green-fg); }
+    .ap-pill.web { background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+    .ap-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .ap-seg { display: inline-flex; border: 1px solid var(--card-border); flex-shrink: 0; }
+    .ap-seg button { font: inherit; font-size: 12px; color: var(--text-muted); background: transparent; border: 0; padding: 3px 10px; cursor: pointer; white-space: nowrap; }
+    .ap-seg button + button { border-left: 1px solid var(--card-border); }
+    .ap-seg button:hover { color: var(--text); background: rgba(var(--tint), 0.06); }
+    .ap-seg button.on { background: var(--primary); color: var(--primary-fg); }
+    .ap-seg .ap-count { opacity: 0.75; margin-left: 5px; }
+    .ap-search { flex: 1; min-width: 120px; font: inherit; font-size: 12px; color: var(--input-fg); background: var(--input-bg); border: 1px solid var(--input-border); padding: 4px 8px; outline: none; }
+    .ap-search:focus { border-color: var(--card-hover-border); }
+    .ap-gb { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+    .ap-tools { display: flex; justify-content: flex-end; gap: 10px; }
+    .ap-link { font: inherit; font-size: 11px; color: var(--text-muted); background: none; border: 0; cursor: pointer; text-decoration: underline; }
+    .ap-link:hover { color: var(--text); }
+    .ap-group { border: 1px solid var(--card-border); }
+    .ap-ghead { display: flex; align-items: center; gap: 8px; padding: 5px 8px; background: rgba(var(--tint), 0.03); }
+    .ap-group.tier-code > .ap-ghead { background: rgba(248, 81, 73, 0.1); }
+    .ap-group.tier-scripts > .ap-ghead { background: var(--tag-orange-bg); }
+    .ap-gtoggle { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; font: inherit; color: var(--text); background: none; border: 0; cursor: pointer; text-align: left; padding: 2px 0; }
+    .ap-chev { width: 10px; font-size: 10px; color: var(--text-muted); transition: transform 0.12s; flex-shrink: 0; }
+    .ap-group.open .ap-chev { transform: rotate(90deg); }
+    .ap-gname { font-family: var(--font-mono); font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ap-gname.plain { font-family: var(--font-ui); }
+    .ap-gcount { color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+    .ap-gdesc { color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .ap-gbody { display: none; border-top: 1px solid var(--card-border); }
+    .ap-group.open .ap-gbody { display: block; }
+    .ap-table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
+    .ap-table th.ap-risk { width: 128px; }
+    .ap-table th.ap-match { width: 170px; }
+    .ap-table th.ap-act { width: 84px; }
+    .ap-table th { text-align: left; font-weight: 500; font-size: 11px; color: var(--text-muted); padding: 4px 8px; border-bottom: 1px solid var(--card-border); }
+    .ap-table td { padding: 5px 8px; border-bottom: 1px solid var(--card-border); vertical-align: middle; }
+    .ap-table tr:last-child td { border-bottom: 0; }
+    .ap-table tbody tr:hover td { background: rgba(var(--tint), 0.04); }
+    .ap-table td.ap-entry code { word-break: break-all; }
+    .ap-table td.ap-match { color: var(--text-muted); font-size: 11.5px; }
+    .ap-table td.ap-act, .ap-table th.ap-act { text-align: right; white-space: nowrap; }
+    .ap-flat { border: 1px solid var(--card-border); }
+    .ap-btn { padding: 3px 8px; font-size: 11px; flex-shrink: 0; }
+    .ap-empty { color: var(--text-muted); font-size: 12px; padding: 4px 0; }
+    @media (max-width: 760px) { .ap-match { display: none; } }
+
     .pin-card-btn {
       display: inline-flex;
       align-items: center;
@@ -3847,7 +3925,7 @@ ${HUB_SEARCH_MARKUP}
 
       <div class="usage-share-bar">
         <p class="setting-desc">Your progress, ready to share. Create a branded image for X or Instagram.</p>
-        <button class="btn" id="usage-share-open">Share usage ↗</button>
+        <div><button class="btn btn-secondary" data-usage-share-kind="week">Share this week ↗</button> <button class="btn" id="usage-share-open">Share usage ↗</button></div>
       </div>
       <p id="usage-status" class="setting-desc" role="status" aria-live="polite"></p>
 
@@ -3911,11 +3989,12 @@ ${HUB_SEARCH_MARKUP}
       <dialog id="usage-share-dialog" class="usage-share-dialog" aria-labelledby="usage-share-title">
         <img id="usage-brand-logo" src="${usageLogoData}" alt="" hidden>
         <div class="usage-share-bar"><h2 id="usage-share-title">Share your progress</h2><button class="btn btn-secondary" id="usage-share-close" aria-label="Close share preview">Close</button></div>
-        <p class="setting-desc">Only aggregate stats appear. Session names, project paths, prompts, and account details stay private.</p>
+        <p class="setting-desc">Only aggregate stats appear. Session names, project paths, prompts, and account details stay private. Project names appear on the weekly card only if you tick the box.</p>
         <div class="usage-share-controls">
-          <label>Card <select id="usage-share-kind"><option value="recap">Usage recap</option><option value="activity">Activity & streaks</option><option value="daily">Daily token chart</option></select></label>
+          <label>Card <select id="usage-share-kind"><option value="recap">Usage recap</option><option value="activity">Activity & streaks</option><option value="daily">Daily token chart</option><option value="week">This week's work</option></select></label>
           <label>Format <select id="usage-share-format"><option value="square">Square · 1080 × 1080</option><option value="landscape">X · 1200 × 675</option><option value="story">Story · 1080 × 1920</option></select></label>
-          <label><input type="checkbox" id="usage-share-cost"> Include estimated cost</label>
+          <label id="usage-share-cost-label"><input type="checkbox" id="usage-share-cost"> Include estimated cost</label>
+          <label id="usage-share-projects-label" hidden><input type="checkbox" id="usage-share-projects"> Show project names</label>
         </div>
         <div class="usage-share-preview-wrap"><img id="usage-share-preview" alt="Preview of your Andromity usage image"></div>
         <div class="usage-share-bar"><span class="setting-desc">Save the PNG, then attach it to your post.</span><div><button class="btn btn-secondary" id="usage-share-caption">Copy caption</button> <button class="btn" id="usage-share-save">Save PNG</button></div></div>
@@ -3951,7 +4030,17 @@ ${HUB_SEARCH_MARKUP}
         <div class="settings-card">
           <div class="setting-label">Allowed commands and domains</div>
           <div class="setting-desc">In TRUST mode these run without asking. The list is <code>allowed_commands</code> and <code>allowed_domains</code> under <code>[default]</code> in your config file, and "Always allow" adds to it. Remove any you no longer want.</div>
-          <div id="remembered-approvals-list" style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px;"></div>
+          <details class="ap-how">
+            <summary>How risk is decided</summary>
+            <ul>
+              <li><b>Runs code</b>: a program that runs whatever it is given, such as <code>python</code>, <code>node</code>, <code>bash</code>, <code>curl</code> or <code>docker</code>. Only the exact text you approved runs without asking, never extra arguments.</li>
+              <li><b>Project scripts</b>: a build or test runner such as <code>npm run</code>, <code>pytest</code> or <code>make</code>. It runs what the project's own files say, and edits to those files already ask first. Longer commands with the same start also run without asking.</li>
+              <li><b>May change files</b>: not on the read-only list, so it could write or delete, for example <code>rm</code>, <code>mv</code> or <code>git push</code>. Longer commands with the same start also run without asking.</li>
+              <li><b>Read-only</b>: only shows information, such as <code>ls</code>, <code>cat</code> or <code>git status</code>. Arguments that point at sensitive files, other folders or unsafe options still ask.</li>
+              <li><b>Never auto-runs</b>: the entry contains shell syntax such as quotes, <code>&amp;&amp;</code> or <code>|</code>, so it can never match a command. It is safe to remove.</li>
+            </ul>
+          </details>
+          <div id="remembered-approvals-list" class="ap-root"></div>
         </div>
 
         <div class="settings-card">
@@ -4154,6 +4243,26 @@ ${HUB_SEARCH_MARKUP}
               <div>
                 <div class="setting-label" style="font-weight: 500;">Enable Mascot Companion</div>
                 <div class="setting-desc">Toggle the animated pixel-art pet on/off in the chat sidebar. Click the pet in chat to interact with it! (Shortcut: type <code>/pet</code> in chat).</div>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <!-- Weekly stats on the home view -->
+        <div class="settings-card">
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;">
+            <div>
+              <div class="setting-label">Weekly stats on the home view</div>
+              <div class="setting-desc">The This week and Activity tabs next to Recent Sessions in the chat. The numbers come from turn receipts that code writes from Andromity's own records, and they stay on this computer unless you share an image.</div>
+            </div>
+            <span class="badge green" id="week-card-status-badge">Shown</span>
+          </div>
+          <div style="margin-top: 10px;">
+            <label class="checkbox-row">
+              <input type="checkbox" id="setting-week-card-enabled" checked>
+              <div>
+                <div class="setting-label" style="font-weight: 500;">Show This week and Activity</div>
+                <div class="setting-desc">Turn it off and Recent Sessions shows on its own, and nothing is read to build the stats. Hide stats on the card does the same.</div>
               </div>
             </label>
           </div>
@@ -4888,6 +4997,22 @@ SOFTWARE.</pre>
       });
     }
 
+    const checkWeekCard = document.getElementById("setting-week-card-enabled");
+    const weekCardStatusBadge = document.getElementById("week-card-status-badge");
+
+    function updateWeekCardStatus(enabled) {
+      if (!weekCardStatusBadge) return;
+      weekCardStatusBadge.className = enabled ? "badge green" : "badge";
+      weekCardStatusBadge.textContent = enabled ? "Shown" : "Hidden";
+    }
+
+    if (checkWeekCard) {
+      checkWeekCard.addEventListener("change", () => {
+        updateWeekCardStatus(checkWeekCard.checked);
+        vscode.postMessage({ type: "update_week_card_setting", enabled: checkWeekCard.checked });
+      });
+    }
+
     const checkWpEnabled = document.getElementById("setting-wallpaper-enabled");
     const selectWpRipple = document.getElementById("setting-wallpaper-ripple");
     const checkWpAsterisks = document.getElementById("setting-wallpaper-asterisks");
@@ -4936,6 +5061,14 @@ SOFTWARE.</pre>
       if (!target || target.getAttribute?.("role") !== "button" || ["BUTTON", "A", "INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
       e.preventDefault();
       target.click();
+    });
+
+    document.addEventListener("input", (e) => {
+      if (e.target && e.target.id === "approvals-search") {
+        approvalsView.q = e.target.value;
+        approvalsView.confirm = "";
+        renderRememberedApprovals();
+      }
     });
 
     document.addEventListener("click", (e) => {
@@ -5007,8 +5140,9 @@ SOFTWARE.</pre>
       } else if (action === "revoke-trust") {
         revokeTrustPath(btn.dataset.path);
       } else if (action === "forget-approval") {
-        btn.disabled = true;
-        vscode.postMessage({ type: "forget_approval", kind: btn.dataset.kind, value: btn.dataset.value });
+        forgetApproval(btn);
+      } else if (action === "forget-group" || action.indexOf("approvals-") === 0) {
+        handleApprovalsAction(action, btn, e);
       } else if (action === "toggle-current-trust") {
         const isTrusted = trustInfo.is_trusted;
         const targetPath = currentWorkspacePath || (trustInfo && trustInfo.project_path) || "";
@@ -5217,6 +5351,10 @@ SOFTWARE.</pre>
         checkMascotEnabled.checked = msg.mascotEnabled;
         updateMascotStatusBadge(msg.mascotEnabled);
       }
+      if (typeof msg.weekCardEnabled === 'boolean' && checkWeekCard) {
+        checkWeekCard.checked = msg.weekCardEnabled;
+        updateWeekCardStatus(msg.weekCardEnabled);
+      }
 
       const sys = msg.systemInfo || {};
       if (sys.version) setEl("diag-version", "v" + sys.version);
@@ -5351,6 +5489,10 @@ SOFTWARE.</pre>
           document.getElementById('usage-share-save').disabled = false;
           if (msg.success) document.getElementById('usage-share-dialog').close();
           document.getElementById('usage-share-status').textContent = msg.success ? 'PNG saved. Ready to post!' : msg.cancelled ? 'Save cancelled.' : 'Could not save the PNG. Try another folder.';
+          break;
+        }
+        case "week_loaded": {
+          consumeUsageWeek(msg.week);
           break;
         }
         case "usage_caption_copied": {
@@ -5598,20 +5740,248 @@ SOFTWARE.</pre>
       vscode.postMessage({ type: "revoke_trust", path });
     };
 
+    const approvalsView = { tab: "all", groupBy: "tool", q: "", open: new Map(), confirm: "", confirmSig: "", refocus: -1 };
+    const APPROVAL_REMOVE = '[data-action="forget-approval"]';
+    const approvalsGroups = new Map();
+    let approvalsRows = [];
+    const APPROVAL_RISKS = {
+      code: { label: "Runs code", rank: 5, desc: "Only the exact text you approved runs" },
+      scripts: { label: "Project scripts", rank: 4, desc: "Run what the project's own files say" },
+      changes: { label: "May change files", rank: 3, desc: "Not known to be read-only" },
+      unknown: { label: "Not classified", rank: 2, desc: "The engine did not say what these do" },
+      reads: { label: "Read-only", rank: 1, desc: "Only show information" },
+      inactive: { label: "Never auto-runs", rank: 0, desc: "Contain shell syntax, so they never match" },
+      web: { label: "Web", rank: 0, desc: "Fetched without asking" }
+    };
+
+    function approvalEntries() {
+      const config = currentConfig || {};
+      const strings = (values) => Array.isArray(values) ? values.filter(v => typeof v === "string" && v) : [];
+      const info = new Map();
+      const conflicting = new Set();
+      if (Array.isArray(config.allowed_command_info)) {
+        for (const item of config.allowed_command_info) {
+          if (!item || typeof item.value !== "string") continue;
+          const seen = info.get(item.value);
+          if (!seen) info.set(item.value, item);
+          else if (seen.risk !== item.risk || seen.tool !== item.tool || seen.exact !== item.exact) conflicting.add(item.value);
+        }
+      }
+      const entries = strings(config.allowed_commands).map(value => {
+        const known = conflicting.has(value) ? undefined : info.get(value);
+        const risk = known && typeof known.risk === "string" && Object.prototype.hasOwnProperty.call(APPROVAL_RISKS, known.risk) && known.risk !== "web" ? known.risk : "unknown";
+        const tool = known && typeof known.tool === "string" && known.tool ? known.tool : (value.trim().split(" ")[0] || "other");
+        const exact = !!known && known.exact === true && (risk === "code" || risk === "reads");
+        return { kind: "command", value: value, risk: risk, tool: tool, exact: exact };
+      });
+      return entries.concat(strings(config.allowed_domains).map(value => ({ kind: "domain", value: value, risk: "web", tool: "web", exact: false })));
+    }
+
+    function approvalPill(risk) {
+      return '<span class="ap-pill ' + risk + '"><i></i>' + APPROVAL_RISKS[risk].label + '</span>';
+    }
+
+    function approvalRow(entry, showRisk) {
+      approvalsRows.push(entry);
+      const match = entry.kind === "domain" ? "This domain and its subdomains" : entry.risk === "inactive" ? "Never matches" : entry.risk === "unknown" ? "" : entry.exact ? "Exact text only" : "Plus any arguments";
+      return '<tr><td class="ap-entry"><code>' + escapeHtml(entry.value) + '</code></td>' +
+        (showRisk ? '<td>' + approvalPill(entry.risk) + '</td>' : '') +
+        '<td class="ap-match">' + match + '</td>' +
+        '<td class="ap-act"><button class="btn btn-danger ap-btn" data-action="forget-approval" data-kind="' + entry.kind + '" data-value="' + escapeHtml(entry.value) + '" aria-label="Stop always allowing ' + escapeHtml(entry.value) + '">Remove</button></td></tr>';
+    }
+
+    function approvalTable(items, showRisk) {
+      return '<table class="ap-table"><thead><tr><th>Entry</th>' + (showRisk ? '<th class="ap-risk">Risk</th>' : '') + '<th class="ap-match">Matches</th><th class="ap-act"></th></tr></thead><tbody>' +
+        items.map(item => approvalRow(item, showRisk)).join("") + '</tbody></table>';
+    }
+
+    function approvalGroups(items) {
+      const map = new Map();
+      for (const item of items) {
+        const name = approvalsView.groupBy === "risk" ? item.risk : item.kind === "domain" ? "" : item.tool;
+        const key = item.kind + ":" + name;
+        if (!map.has(key)) map.set(key, { key: key, name: name, kind: item.kind, items: [] });
+        map.get(key).items.push(item);
+      }
+      const groups = Array.from(map.values());
+      for (const g of groups) {
+        g.worst = g.items.reduce((worst, item) => APPROVAL_RISKS[item.risk].rank > APPROVAL_RISKS[worst].rank ? item.risk : worst, g.items[0].risk);
+        g.sig = JSON.stringify(g.items.map(item => item.value));
+      }
+      groups.sort((a, b) =>
+        (a.kind === "domain") - (b.kind === "domain") ||
+        APPROVAL_RISKS[b.worst].rank - APPROVAL_RISKS[a.worst].rank ||
+        (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      return groups;
+    }
+
+    function approvalGroupHtml(g, onlyGroup) {
+      approvalsGroups.set(g.key, g);
+      const byRisk = approvalsView.groupBy === "risk";
+      const open = approvalsView.open.has(g.key) ? approvalsView.open.get(g.key) : onlyGroup || APPROVAL_RISKS[g.worst].rank >= APPROVAL_RISKS.changes.rank;
+      const title = g.kind === "domain" ? "Web domains" : byRisk ? APPROVAL_RISKS[g.name].label : g.name;
+      const plain = g.kind === "domain" || byRisk;
+      const confirming = approvalsView.confirm === g.key;
+      const noun = g.items.length === 1 ? " entry" : " entries";
+      return '<div class="ap-group ' + (open ? 'open ' : '') + (byRisk ? 'tier-' + g.name : 'tier-' + g.worst) + '">' +
+        '<div class="ap-ghead"><button class="ap-gtoggle" data-action="approvals-toggle" data-gid="' + escapeHtml(g.key) + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+          '<span class="ap-chev">&#9654;</span><span class="ap-gname' + (plain ? ' plain' : '') + '">' + escapeHtml(title) + '</span>' +
+          '<span class="ap-gcount">' + g.items.length + noun + '</span>' +
+          (byRisk && g.kind === "command" ? '<span class="ap-gdesc">' + escapeHtml(APPROVAL_RISKS[g.name].desc) + '</span>' : '') +
+        '</button>' +
+        (byRisk ? '' : approvalPill(g.worst)) +
+        '<button class="btn btn-danger ap-btn" data-action="forget-group" data-gid="' + escapeHtml(g.key) + '">' + (confirming ? 'Confirm: remove ' + g.items.length : 'Remove all ' + g.items.length) + '</button></div>' +
+        '<div class="ap-gbody">' + approvalTable(g.items, !byRisk) + '</div></div>';
+    }
+
+    const APPROVAL_FOCUS_KEYS = ["data-gid", "data-tab", "data-gb", "data-open"];
+
+    function approvalsContain(list, el) {
+      if (!el || typeof list.contains !== "function") return false;
+      try {
+        return list.contains(el) && typeof el.getAttribute === "function";
+      } catch {
+        return false;
+      }
+    }
+
     function renderRememberedApprovals() {
       const list = document.getElementById("remembered-approvals-list");
       if (!list) return;
-      const defaults = currentConfig || {};
-      const group = (title, kind, values) => {
-        const items = Array.isArray(values) ? values.filter(v => typeof v === "string" && v) : [];
-        return '<div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-top: 4px;">' + title + ' (' + items.length + ')</div>' +
-          (items.length ? items.map(value =>
-            '<div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px; background: rgba(var(--tint), 0.03); border: 1px solid var(--card-border); border-radius: 4px;">' +
-              '<code style="font-size: 12px; word-break: break-all;">' + escapeHtml(value) + '</code>' +
-              '<button class="btn btn-danger" style="padding: 3px 8px; font-size: 11px; flex-shrink: 0;" data-action="forget-approval" data-kind="' + kind + '" data-value="' + escapeHtml(value) + '" aria-label="Stop always allowing ' + escapeHtml(value) + '">Remove</button>' +
-            '</div>').join('') : '<div style="color: var(--text-muted); font-size: 12px;">None</div>');
-      };
-      list.innerHTML = group("Commands", "command", defaults.allowed_commands) + group("Web domains", "domain", defaults.allowed_domains);
+      const all = approvalEntries();
+      const commands = all.filter(e => e.kind === "command").length;
+      const domains = all.length - commands;
+      const needle = approvalsView.q.trim().toLowerCase();
+      const shown = all.filter(e => (approvalsView.tab === "all" || e.kind + "s" === approvalsView.tab) && (!needle || e.value.toLowerCase().indexOf(needle) !== -1));
+      approvalsGroups.clear();
+      approvalsRows = [];
+
+      const groups = shown.length && approvalsView.groupBy !== "none" ? approvalGroups(shown) : [];
+      if (approvalsView.confirm) {
+        const armed = groups.find(g => g.key === approvalsView.confirm);
+        if (!armed || armed.sig !== approvalsView.confirmSig) {
+          approvalsView.confirm = "";
+          approvalsView.confirmSig = "";
+        }
+      }
+
+      let body;
+      if (!shown.length) {
+        body = '<div class="ap-empty">' + (all.length ? 'Nothing matches.' : 'Nothing is allowed yet. Choose "Always allow" on an approval prompt to add one.') + '</div>';
+      } else if (approvalsView.groupBy === "none") {
+        body = '<div class="ap-flat">' + approvalTable(shown, true) + '</div>';
+      } else {
+        body = '<div class="ap-tools"><button class="ap-link" data-action="approvals-expand" data-open="1">Expand all</button><button class="ap-link" data-action="approvals-expand" data-open="0">Collapse all</button></div>' +
+          groups.map(g => approvalGroupHtml(g, groups.length === 1)).join("");
+      }
+
+      const counts = {};
+      for (const e of all) if (e.kind === "command") counts[e.risk] = (counts[e.risk] || 0) + 1;
+      const summary = ["code", "scripts", "changes", "unknown", "reads", "inactive"].filter(r => counts[r]).map(r =>
+        '<span class="ap-pill ' + r + '"><i></i>' + counts[r] + ' ' + APPROVAL_RISKS[r].label.toLowerCase() + '</span>').join("") +
+        (domains ? '<span class="ap-pill web"><i></i>' + domains + ' web domain' + (domains === 1 ? '' : 's') + '</span>' : '');
+      const tab = (id, label, count) => '<button data-action="approvals-tab" data-tab="' + id + '" class="' + (approvalsView.tab === id ? 'on' : '') + '">' + label + '<span class="ap-count">' + count + '</span></button>';
+      const by = (id, label) => '<button data-action="approvals-group" data-gb="' + id + '" class="' + (approvalsView.groupBy === id ? 'on' : '') + '">' + label + '</button>';
+      const tabs = tab("all", "All", all.length) + tab("commands", "Commands", commands) + tab("domains", "Domains", domains);
+
+      const search = typeof list.querySelector === "function" ? list.querySelector("#approvals-search") : null;
+      if (search && document.activeElement === search) {
+        const summaryPart = list.querySelector(".ap-summary");
+        const tabsPart = list.querySelector(".ap-tabs");
+        const bodyPart = list.querySelector(".ap-body");
+        if (summaryPart && tabsPart && bodyPart) {
+          summaryPart.innerHTML = summary;
+          tabsPart.innerHTML = tabs;
+          bodyPart.innerHTML = body;
+          if (search.value !== approvalsView.q) search.value = approvalsView.q;
+          return;
+        }
+      }
+
+      const focused = document.activeElement;
+      const inside = approvalsContain(list, focused);
+      const focusedId = inside ? focused.getAttribute("id") : null;
+      const focusedAction = inside ? focused.getAttribute("data-action") : null;
+      const keyName = inside ? APPROVAL_FOCUS_KEYS.find(name => focused.getAttribute(name) !== null) : undefined;
+      const keyValue = keyName ? focused.getAttribute(keyName) : null;
+      const selection = focusedId === "approvals-search" && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
+      const resting = !focused || (typeof focused.tagName === "string" && focused.tagName.toUpperCase() === "BODY");
+      let removeIndex = focusedAction === "forget-approval" ? Array.prototype.indexOf.call(list.querySelectorAll(APPROVAL_REMOVE), focused) : -1;
+      if (removeIndex < 0 && resting) removeIndex = approvalsView.refocus;
+      approvalsView.refocus = -1;
+
+      list.innerHTML = '<div class="ap-summary">' + summary + '</div>' +
+        '<div class="ap-controls"><div class="ap-seg ap-tabs">' + tabs + '</div>' +
+        '<input class="ap-search" id="approvals-search" type="text" placeholder="Filter" aria-label="Filter allowed entries" value="' + escapeHtml(approvalsView.q) + '">' +
+        '<span class="ap-gb">Group by <span class="ap-seg">' + by("tool", "Tool") + by("risk", "Risk") + by("none", "None") + '</span></span></div>' +
+        '<div class="ap-body">' + body + '</div>';
+
+      if (removeIndex >= 0) {
+        const buttons = list.querySelectorAll(APPROVAL_REMOVE);
+        const next = buttons.length ? buttons[Math.min(removeIndex, buttons.length - 1)] : list.querySelector("#approvals-search");
+        if (next && typeof next.focus === "function") next.focus();
+        return;
+      }
+      if (!inside) return;
+      const restore = focusedId === "approvals-search" ? list.querySelector("#approvals-search") :
+        focusedAction && keyName ? Array.prototype.find.call(list.querySelectorAll("[data-action]"), el => el.getAttribute("data-action") === focusedAction && el.getAttribute(keyName) === keyValue) : null;
+      if (!restore || typeof restore.focus !== "function") return;
+      restore.focus();
+      if (selection && typeof restore.setSelectionRange === "function") {
+        restore.setSelectionRange(selection[0], typeof selection[1] === "number" ? selection[1] : selection[0]);
+      }
+    }
+
+    function forgetApproval(btn) {
+      const list = document.getElementById("remembered-approvals-list");
+      if (!list || typeof list.querySelectorAll !== "function") return;
+      const index = Array.prototype.indexOf.call(list.querySelectorAll(APPROVAL_REMOVE), btn);
+      const entry = index >= 0 ? approvalsRows[index] : undefined;
+      if (!entry || entry.kind !== btn.getAttribute("data-kind")) return;
+      if (approvalsView.confirm) {
+        approvalsView.confirm = "";
+        approvalsView.confirmSig = "";
+        renderRememberedApprovals();
+      }
+      const current = list.querySelectorAll(APPROVAL_REMOVE)[index];
+      if (current && document.activeElement === current) approvalsView.refocus = index;
+      if (current) current.disabled = true;
+      vscode.postMessage({ type: "forget_approval", kind: entry.kind, value: entry.value });
+    }
+
+    function handleApprovalsAction(action, el, event) {
+      const gid = el.getAttribute("data-gid");
+      if (action === "forget-group") {
+        const group = gid ? approvalsGroups.get(gid) : undefined;
+        if (!group) return;
+        if (approvalsView.confirm !== gid) {
+          approvalsView.confirm = gid;
+          approvalsView.confirmSig = group.sig;
+          renderRememberedApprovals();
+          return;
+        }
+        if (event && event.detail > 1) return;
+        approvalsView.confirm = "";
+        approvalsView.confirmSig = "";
+        el.disabled = true;
+        vscode.postMessage({ type: "forget_approvals", kind: group.kind, values: Array.from(new Set(group.items.map(item => item.value))) });
+        return;
+      }
+      approvalsView.confirm = "";
+      approvalsView.confirmSig = "";
+      if (action === "approvals-toggle" && gid) {
+        if (approvalsGroups.has(gid)) approvalsView.open.set(gid, el.getAttribute("aria-expanded") !== "true");
+      } else if (action === "approvals-expand") {
+        const expand = el.getAttribute("data-open") === "1";
+        for (const key of approvalsGroups.keys()) approvalsView.open.set(key, expand);
+      } else if (action === "approvals-tab") {
+        const tab = el.getAttribute("data-tab");
+        if (tab === "all" || tab === "commands" || tab === "domains") approvalsView.tab = tab;
+      } else if (action === "approvals-group") {
+        const by = el.getAttribute("data-gb");
+        if (by === "tool" || by === "risk" || by === "none") { approvalsView.groupBy = by; approvalsView.open = new Map(); }
+      }
+      renderRememberedApprovals();
     }
 
     function renderTrust() {

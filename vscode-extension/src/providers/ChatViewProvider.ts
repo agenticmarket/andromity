@@ -23,6 +23,8 @@ import { BackgroundTaskPanel } from "../panels/BackgroundTaskPanel.js";
 import { ChangesReviewPanel } from "../panels/ChangesReviewPanel.js";
 import type { TurnRef } from "../panels/pullRequestController.js";
 import { warnIfOnSnapshotBranch } from "../integrations/snapshotBranchWarning.js";
+import { warnIfGitMissing } from "../integrations/missingGitWarning.js";
+import { offerRepository } from "../integrations/missingRepositoryPrompt.js";
 import { reviewTargetFromLabel, type ReviewHost, type ReviewTarget } from "../integrations/pullRequest/reviewPullRequest.js";
 import { PythonBridge } from "../server/PythonBridge.js";
 import { RpcClient } from "../server/RpcClient.js";
@@ -62,6 +64,7 @@ import { handleFeedbackMessage } from "../engagement/feedbackWebview.js";
 import { ANNOYANCES } from "../engagement/checkIn.js";
 import type { FeedbackNotifications } from "../engagement/feedbackNotifications.js";
 import { WAITLIST_MESSAGES, type WaitlistController } from "../engagement/waitlistController.js";
+import { WEEK_CARD_MESSAGES, WEEK_CARD_SETTING, WeekCardController } from "./weekCard/weekCardController.js";
 import { checkSessionForNavigation } from "../sessionNavigation.js";
 import { confirmAndOpenLink } from "../linkOpener.js";
 
@@ -317,12 +320,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private readonly _featureTips: FeatureTipsController | null;
   private _checkIn: FeedbackNotifications | null = null;
   private _waitlist: WaitlistController | null = null;
+  private readonly _weekCard: WeekCardController | null;
 
   constructor(
     private readonly _extensionUri: vscode.Uri,
     private readonly _context?: vscode.ExtensionContext
   ) {
     ChatViewProvider.currentProvider = this;
+    this._weekCard = this._context ? new WeekCardController(this._context, () => this._rpcClient) : null;
     this._featureTips = this._context ? new FeatureTipsController(this._context.globalState) : null;
     if (this._featureTips) this._context?.subscriptions.push(this._featureTips);
     if (this._context) {
@@ -341,6 +346,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           }
           if (e.affectsConfiguration("andromity.mascotEnabled")) {
             this.broadcastMascotConfig();
+          }
+          if (e.affectsConfiguration(`andromity.${WEEK_CARD_SETTING}`) && this._weekCard) {
+            this.broadcastToWebviews(this._weekCard.configMessage());
           }
         }),
         vscode.window.onDidChangeActiveTextEditor(syncActiveEditor),
@@ -562,6 +570,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               client !== this._rpcClient ||
               (this._webviewReady && !this._isStartupStateDelivered()))
           );
+          void warnIfGitMissing(this._rpcClient);
         } finally {
           this._startupLoad = null;
         }
@@ -664,6 +673,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   public get waitlist(): WaitlistController | null {
     return this._waitlist;
+  }
+
+  public get weekCard(): WeekCardController | null {
+    return this._weekCard;
   }
 
   /** Opens the waitlist form in the chat view, for an offer shown outside the chat. */
@@ -1642,6 +1655,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     bind("agent/queueChanged", (params: unknown) => this._postToWebview({ type: "queue_state", ...(params as object), supported: true }));
     bind("agent/inputApplied", (params: unknown) => this._postToWebview({ type: "input_applied", ...(params as object) }));
     bind("agent/imagesSkipped", (params: unknown) => this._postToWebview({ type: "images_skipped", ...(params as object) }));
+    bind("git/noRepository", (params: unknown) => {
+      const projectPath = params && typeof params === "object" ? (params as { project_path?: unknown }).project_path : undefined;
+      void offerRepository(client, projectPath, this._context?.workspaceState);
+    });
     bind("agent/started", (params: any) => {
       const sid = params?.session_id || this._currentSessionId;
       if (sid) {
@@ -2631,6 +2648,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       this._markWebviewReady();
       this.broadcastAirGapState();
       if (this._waitlist) this._postToWebview(this._waitlist.stateMessage());
+      if (this._weekCard) this._postToWebview(this._weekCard.configMessage());
       this._postToWebview({ type: "starter_context", ...collectStarterContext() });
       this._refreshSidePanel();
       void this.getWorkspaceIndex().then((index) => {
@@ -2741,6 +2759,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
     if (WAITLIST_MESSAGES.has(message.type)) {
       await this._waitlist?.handleMessage(message, (reply) => this._postToWebview(reply));
+      return;
+    }
+
+    if (WEEK_CARD_MESSAGES.has(message.type)) {
+      await this._weekCard?.handleMessage(message, (reply) => this._postToWebview(reply));
       return;
     }
 

@@ -59,9 +59,19 @@ Events that can't be sent right away wait in `.telemetry_outbox.json` in the con
 
 **Pull Requests and Issues** sends `feature_use` names starting with `prv_`: `prv_opened`, `prv_tab_issues`, `prv_filter_foryou`, `prv_filter_all`, `prv_filter_assigned`, `prv_sort`, `prv_load_more`, `prv_open_item`, `prv_files`, `prv_open_github`, `prv_review`, `prv_ask`, `prv_tip_shown` and `prv_tip_opened` (the one-time tip that points at the view), and on failure `prv_fail_` followed by one of `signedout`, `notfound`, `sso`, `oauth`, `ratelimit`, `offline`, `error`, `nogit`, `norepo`, `noremote`, `otherhost`, `airgap`, `review` or `ask`. None carries a repository, number, title, author, question or error text.
 
+### Repository prompt
+
+When a trusted folder has no Git repository, VS Code offers once to create one. It sends `repo_prompt_shown`, `repo_prompt_created` and `repo_prompt_declined`, never the folder path or any error text.
+
 ### Turn receipts
 
 Receipts send `feature_use` names starting with `receipt_`, so we can see whether people notice and use them: `receipt_line_shown` (a receipt line appeared under an answer, once per session), `receipt_opened`, `receipt_opened_cmd` (opened with the **Andromity: Show Turn Receipt** command as well as counted in `receipt_opened`), `receipt_copy_text`, `receipt_copy_markdown`, `receipt_export_json` and `receipt_open_file`. Copying, saving and opening a file are counted only when they succeed. They also record that the "Was this receipt useful?" question was shown (`receipt_rating_shown`) and that someone chose **Don't ask again** (`receipt_rating_off`). Whether anyone answered, and which way, is not sent as usage telemetry: it is only in the answers stored apart from your telemetry ID (see below). None of these names carries receipt contents, file names, commands, an answer or a note.
+
+### Home card
+
+The chat's home view groups Recent Sessions, **This week** (your week with Andromity) and an **Activity** map as tabs in one card. It opens on Recent, and on This week only on the first view of a day with new results. It sends `feature_use` names starting with `week_card_`, so we can see whether people look at it, share it or switch it off: `week_card_shown` (the This week tab was shown, once per VS Code session), `week_card_slide_activity` (someone opened the Activity tab themselves; the automatic move is not counted), `week_card_share_opened`, `week_card_share_copied` and `week_card_share_saved` (copying or saving counts only when it worked), `week_card_hidden` (the card's **Hide stats** button), `week_card_enabled` and `week_card_disabled` (the setting in Personalisation), `week_card_rating_shown` and `week_card_rating_off` (the "Do you like this card?" question was shown, or **Don't ask again** was chosen). None of these names carries a number from the card, a project, a task title, a command or a file name.
+
+The numbers on the card are built on your computer from Andromity's own records of your sessions and turn receipts, by code and not by a model, and are not sent anywhere. The share image holds numbers only: no code, prompts, file names or commands, and project names only if you tick **Show project names**. It is saved or copied only when you ask. With `andromity.home.weekCard` off, This week and Activity are hidden, Recent Sessions shows on its own as before, and nothing is read to build the stats.
 
 ## Feedback you send
 
@@ -72,6 +82,10 @@ Now and then, after a reply that went well, the chat asks **How's Andromity work
 At the bottom of a receipt, the panel can ask **Was this receipt useful?** Picking **Useful** or **Not useful** sends only that answer (`[receipt up]` or `[receipt down]`), and you may then add a short note, sent as `[receipt note up]` or `[receipt note down]` followed by what you wrote. Both are stored like any other note: with the client, OS family, version and country, not linked to your telemetry ID and without your IP address. An answer counts only once it has been sent; if it could not be sent, the question stays so you can try again. **Skip** sends nothing more, and **Don't ask again** stops the question for good. It is shown at most five times until you answer; after an answer it returns only after you have opened a receipt ten more times, again at most five times, and never after your third answer. If Andromity can't save how often it has asked, it doesn't ask.
 
 Notes, check-ins and receipt answers are sent whether or not telemetry is on, because you send each one yourself. Air-gap mode turns the feedback box, the check-in and the receipt question off. To delete a note you sent, email hello@agenticmarket.dev with the subject line `Feedback deletion` and roughly what it said and when.
+
+Under the home card, **Do you like this card?** works the same way: picking the thumbs up or down sends only `[week up]` or `[week down]`, and an optional short note is sent as `[week note up]` or `[week note down]` followed by what you wrote. Nothing is sent until you click, an answer counts only once it has been sent, and **Don't ask again** stops the question for good. It appears under the This week and Activity tabs, never under Recent, and counts as shown only once the This week tab is seen. It is shown at most five times until you answer; after an answer it returns only after ten more sessions that showed the This week tab, again at most five times, and never after your third answer. It is not asked about a week with no results (no files changed, checks run, risky commands stopped or sensitive files kept private), or if Andromity can't save how often it has asked.
+
+Card answers are sent whether or not telemetry is on, because you send each one yourself, and air-gap mode turns the card question off.
 
 ## Joining the waitlist
 

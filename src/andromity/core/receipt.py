@@ -57,7 +57,7 @@ SEAL_FORMAT = 2
 _legacy_commands: contextvars.ContextVar[bool] = contextvars.ContextVar("receipt_legacy_commands", default=False)
 # Blank or joining characters that are not in the control and format categories but still hide or disguise text.
 _INVISIBLE = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x034F, 0x180B, 0x180C, 0x180D, 0x180F,
-                        0x0334, 0x0335, 0x0336, 0x0337, 0x0338})
+                        0x0334, 0x0335, 0x0336, 0x0337, 0x0338, 0x17B4, 0x17B5})
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_PERSON_CHARS = 80
 _OWN_RECORDS = (".andromity", "andromity.db", "andromity-snapshots")
@@ -424,8 +424,7 @@ def _verified_part(command: str, part: str) -> Optional[str]:
 
 
 def is_check_command(command: str) -> bool:
-    return any(_segment_is_check(segment) for segment in _SEGMENT_SPLIT.split(command[:MAX_SCANNED_CHARS].strip())
-               if segment)
+    return any(_segment_is_check(segment) for segment, _ in _shell_segments(command))
 
 
 def _tokens(segment: str) -> List[str]:
@@ -1183,7 +1182,9 @@ def _changed_files(record: Dict[str, Any], project: Path, repo: Any, edited: Lis
         from andromity.core.git_ops import get_repo
         repo = get_repo(project)
     if repo is None:
-        notes.append("No git repository was found, so changed files come from the agent's own edits only.")
+        from andromity.core.git_ops import git_available
+        notes.append("No git repository was found, so changed files come from the agent's own edits only."
+                     if git_available() else "Git is not installed, so changed files come from the agent's own edits only.")
         return fallback, False
     root = Path(repo.working_tree_dir).resolve()
     scope = [] if project == root else ["--", ":(literal)" + project.relative_to(root).as_posix()]
@@ -1294,6 +1295,268 @@ def _segment_is_check(segment: str) -> bool:
     return False
 
 
+_TEST_PROGRAMS = frozenset({"pytest", "py.test", "tox", "nox", "vitest", "jest", "mocha", "rspec", "phpunit", "ctest"})
+_TEST_PY_MODULES = frozenset({"pytest", "unittest", "tox"})
+_TEST_SUBCOMMANDS = {
+    "go": {"test"},
+    "cargo": {"test"},
+    "mvn": {"test", "verify"},
+    "mvnw": {"test", "verify"},
+    "gradle": {"test"},
+    "gradlew": {"test"},
+    "dotnet": {"test"},
+    "make": {"test"},
+}
+_TEST_SCRIPT = re.compile(r"^test(?::[\w\-]+)?$", re.I)
+_NOT_TEST_SCRIPT = re.compile(r"lint|type|tsc|format|fmt|prettier|style|build|compile", re.I)
+_NO_TEST_FLAGS = frozenset({"--collect-only", "--co", "--version", "--help", "-h", "--no-run", "--listtests",
+                            "--list-tests", "--showconfig", "--show-config", "--fixtures", "--markers"})
+_SKIPPED_TESTS = re.compile(r"^-d(?:skiptests|maven\.test\.skip)(?:=true)?$")
+_PYTHON_PROGRAM = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py|pypy\d*)$")
+_PYTHON_VALUE_FLAGS = frozenset({"-X", "-W", "-Q"})
+_RUN_WRAPPERS = {"uv": "run", "poetry": "run", "pipenv": "run", "pdm": "run", "hatch": "run", "rye": "run"}
+_PACKAGE_RUNNERS = frozenset({"npx", "bunx", "pnpx"})
+_ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.\-]*)\2")
+MAX_WRAPPER_DEPTH = 4
+_SEPARATORS = (";", "\n", "&")
+
+
+def _shell_segments(command: str) -> List[Tuple[str, str]]:
+    """Simple commands of a shell line, each with the operator that follows it ("" for the last). Quoted text, escaped
+    characters, comments and here-document bodies stay inside their command, and redirections such as 2>&1 are not
+    operators, so text that only mentions a command never reads as running it."""
+    text = command[:MAX_SCANNED_CHARS]
+    segments: List[Tuple[str, str]] = []
+    current: List[str] = []
+    heredocs: List[Tuple[str, bool]] = []
+    quote = ""
+    i, n = 0, len(text)
+
+    def flush(operator: str) -> None:
+        segment = "".join(current).strip()
+        current.clear()
+        if segment:
+            segments.append((segment, operator))
+
+    while i < n:
+        ch = text[i]
+        if quote:
+            current.append(ch)
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"' and i + 1 < n:
+                current.append(text[i + 1])
+                i += 1
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            current.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            if text[i + 1] in "\r\n":
+                current.append(" ")
+                i += 3 if text.startswith("\r\n", i + 1) else 2
+            else:
+                current.append(text[i:i + 2])
+                i += 2
+            continue
+        if ch == "#" and (not current or current[-1].isspace()):
+            newline = text.find("\n", i)
+            i = n if newline < 0 else newline
+            continue
+        if ch == "<" and text.startswith("<<", i) and not text.startswith("<<<", i):
+            match = _HEREDOC.match(text, i)
+            if match:
+                heredocs.append((match.group(3), match.group(1) == "-"))
+                current.append(match.group(0))
+                i = match.end()
+                continue
+        if ch in "\r\n":
+            flush("\n")
+            i += 2 if text.startswith("\r\n", i) else 1
+            for delimiter, strip_tabs in heredocs:
+                while i < n:
+                    newline = text.find("\n", i)
+                    line = text[i:n if newline < 0 else newline].rstrip("\r")
+                    i = n if newline < 0 else newline + 1
+                    if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                        break
+            heredocs.clear()
+            continue
+        if text.startswith(("&&", "||"), i):
+            flush(text[i:i + 2])
+            i += 2
+            continue
+        if ch == ";":
+            flush(";")
+            i += 1
+            continue
+        if ch == "|":
+            flush("|")
+            i += 2 if text.startswith("|&", i) else 1
+            continue
+        if ch == "&":
+            if (i and text[i - 1] in "<>") or text.startswith("&>", i):
+                current.append(ch)
+                i += 1
+                continue
+            flush("&")
+            i += 1
+            continue
+        current.append(ch)
+        i += 1
+    flush("")
+    return segments
+
+
+def _status_is_final(segments: List[Tuple[str, str]], index: int) -> bool:
+    """Whether the exit status of the whole line is the status of the command at `index`: nothing after it can run
+    regardless of how it ended or replace its status, and nothing before it could have skipped it."""
+    operators = [operator for _, operator in segments]
+    if any(operator != "&&" for operator in operators[index:-1]) or operators[-1] not in ("", ";", "\n"):
+        return False
+    start = max((position + 1 for position in range(index) if operators[position] in _SEPARATORS), default=0)
+    return "||" not in operators[start:index]
+
+
+def is_test_command(command: str) -> bool:
+    """Whether a command runs tests, as opposed to the other checks (lint, type check, build) or only naming a test
+    tool, listing tests or skipping them."""
+    return any(_segment_is_test(segment) for segment, _ in _shell_segments(command))
+
+
+def _segment_is_test(segment: str) -> bool:
+    return _tokens_run_tests(_tokens(segment), 0)
+
+
+def _after_flags(tokens: List[str], value_flags: Iterable[str] = ()) -> List[str]:
+    index = 0
+    while index < len(tokens) and tokens[index].startswith("-"):
+        index += 2 if tokens[index] in value_flags else 1
+    return tokens[index:]
+
+
+def _is_test_script(name: str) -> bool:
+    return bool(_TEST_SCRIPT.match(name)) and not _NOT_TEST_SCRIPT.search(name.partition(":")[2])
+
+
+def _tokens_run_tests(tokens: List[str], depth: int) -> bool:
+    index = 0
+    while index < len(tokens) and (tokens[index] == "&" or _ENV_ASSIGNMENT.match(tokens[index])):
+        index += 1
+    tokens = tokens[index:]
+    if not tokens or depth > MAX_WRAPPER_DEPTH:
+        return False
+    program = _program(tokens[0])
+    args = tokens[1:]
+    rest = [token.lower() for token in args]
+    if any(flag in _NO_TEST_FLAGS or _SKIPPED_TESTS.match(flag) for flag in rest):
+        return False
+    if program == "env":
+        remaining = _after_flags(args, ("-u", "--unset", "-C", "--chdir", "-S"))
+        while remaining and _ENV_ASSIGNMENT.match(remaining[0]):
+            remaining = remaining[1:]
+        return _tokens_run_tests(remaining, depth + 1)
+    if _RUN_WRAPPERS.get(program) and rest[:1] == [_RUN_WRAPPERS[program]]:
+        return _tokens_run_tests(_after_flags(args[1:]), depth + 1)
+    if program in _PACKAGE_RUNNERS:
+        remaining = _after_flags(args, ("-p", "--package", "-c", "--call"))
+        return _tokens_run_tests(remaining[1:] if remaining[:1] == ["--"] else remaining, depth + 1)
+    if program in _TEST_PROGRAMS:
+        return True
+    if _PYTHON_PROGRAM.match(program):
+        position = 0
+        while position < len(args):
+            token = args[position]
+            if token == "-m":
+                return position + 1 < len(args) and args[position + 1].lower() in _TEST_PY_MODULES
+            if token == "-c" or not token.startswith("-"):
+                return False
+            position += 2 if token in _PYTHON_VALUE_FLAGS else 1
+        return False
+    if program in ("npm", "pnpm", "yarn", "bun"):
+        if rest[:1] in (["test"], ["t"]):
+            return True
+        if rest[:1] in (["exec"], ["dlx"], ["x"]):
+            remaining = _after_flags(args[1:])
+            return _tokens_run_tests(remaining[1:] if remaining[:1] == ["--"] else remaining, depth + 1)
+        if len(rest) >= 2 and rest[0] in ("run", "run-script"):
+            return _is_test_script(rest[1])
+        return program != "npm" and bool(rest) and _is_test_script(rest[0])
+    if program in _TEST_SUBCOMMANDS:
+        return bool(rest) and rest[0] in _TEST_SUBCOMMANDS[program]
+    return program == "bundle" and rest[:2] == ["exec", "rspec"]
+
+
+MAX_EXAMPLE_COMMANDS = 2
+MAX_SENSITIVE_NAMES = 50
+_NOT_RUN_MARKERS = ("TOOL REJECTED BY USER", "TOOL BLOCKED", "SECURITY BLOCKED", "Stopped: the user cancelled")
+
+
+def turn_has_receipt(record: Any) -> bool:
+    """Whether a turn record is finished and carries the snapshots a receipt is built from."""
+    return (isinstance(record, dict) and isinstance(record.get("turn_index"), int)
+            and not isinstance(record["turn_index"], bool)
+            and all(_OBJECT_ID.fullmatch(str(record.get(key) or "")) for key in ("snapshot_hash", "after_hash")))
+
+
+def summarize_turn_calls(window: Optional[List[Dict[str, Any]]], gates: Dict[str, str], legacy: bool) -> Dict[str, Any]:
+    """What one turn's tool log says about checks and stopped steps, read the way a receipt reads it but without running
+    git or looking anything up on disk: check runs and whether the turn's tests ended green, risky commands the harness
+    blocked or a person declined (with a few redacted examples), and sensitive files kept from the model."""
+    calls, _, _, _ = _turn_calls(window, gates, legacy, "agent")
+    outputs = {message.get("tool_call_id"): str(message.get("content") or "") for message in (window or [])
+               if message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str)}
+    check_runs = test_runs = stopped = 0
+    last_test: Dict[str, str] = {}
+    examples: List[str] = []
+    sensitive: List[str] = []
+    for call in calls:
+        name, args, outcome = call["name"], call["args"], call["outcome"]
+        stopped_here = outcome in ("blocked", "denied")
+        if name in SHELL_TOOLS:
+            command = str(args.get("command") or "")
+            ran = (name == "shell_exec" and outcome in ("ok", "failed", "timeout")
+                   and not outputs.get(call["id"], "").lstrip().startswith(_NOT_RUN_MARKERS))
+            segments = _shell_segments(command) if ran else []
+            tests = [index for index, (segment, _) in enumerate(segments) if _segment_is_test(segment)]
+            if tests or (ran and is_check_command(command)):
+                check_runs += 1
+            if tests:
+                test_runs += 1
+                readable = outcome != "ok" or all(_status_is_final(segments, index) for index in tests)
+                last_test[hashlib.sha256(" ".join(command.split()).encode("utf-8", "replace")).hexdigest()] = (
+                    outcome if readable else "unknown")
+            if stopped_here:
+                part = destructive_part(command)
+                if outcome == "blocked" or part is not None:
+                    stopped += 1
+                    if len(examples) < MAX_EXAMPLE_COMMANDS:
+                        shown = _verified_part(command, part) if part is not None else None
+                        _add_unique(examples, " ".join((shown or safe_command(command)).split()))
+                for target in _sensitive_targets(command[:MAX_SCANNED_CHARS], None):
+                    if len(sensitive) < MAX_SENSITIVE_NAMES:
+                        _add_unique(sensitive, target)
+        elif stopped_here and (name in READ_TOOLS or name in EDIT_TOOLS):
+            raw_path = str(args.get("path") or "")
+            if raw_path and is_sensitive_path(raw_path) and len(sensitive) < MAX_SENSITIVE_NAMES:
+                _add_unique(sensitive, visible(raw_path.replace("\\", "/")))
+    return {
+        "check_runs": check_runs,
+        "test_runs": test_runs,
+        "tests_ran": bool(last_test),
+        "tests_green": bool(last_test) and all(outcome == "ok" for outcome in last_test.values()),
+        "tests_failed": any(outcome in ("failed", "timeout") for outcome in last_test.values()),
+        "stopped": stopped,
+        "stopped_examples": examples,
+        "sensitive_kept": len(sensitive),
+        "sensitive_files": sensitive,
+    }
+
+
 def _program(token: str) -> str:
     name = token.strip("'\"").replace("\\", "/").rsplit("/", 1)[-1].lower()
     for suffix in (".exe", ".cmd", ".bat"):
@@ -1302,13 +1565,14 @@ def _program(token: str) -> str:
     return name
 
 
-def _sensitive_targets(command: str, project: Path) -> List[str]:
+def _sensitive_targets(command: str, project: Optional[Path]) -> List[str]:
+    """Sensitive files a command names. With no project, only the names are judged and no path is looked up on disk."""
     found: List[str] = []
     for token in list(dict.fromkeys(command.split()))[:MAX_SCANNED_ARGUMENTS]:
         readings = (token, token.split("=", 1)[1]) if "=" in token else (token,)
         for value in readings:
             value = value.strip("'\"();,|&<>")
-            if _looks_like_path(value) and is_sensitive_path(value, str(project)):
+            if _looks_like_path(value) and is_sensitive_path(value, str(project) if project else None):
                 _add_unique(found, visible(value))
     return found
 

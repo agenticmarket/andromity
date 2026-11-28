@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional, List, Union, TYPE_CHECKING
 
@@ -13,6 +17,75 @@ SNAPSHOT_BRANCH = "andromity-snapshots"
 # Where snapshots go while someone has the snapshot branch checked out: moving that branch would commit
 # their working files onto the branch they are working on.
 CHECKED_OUT_SNAPSHOT_REF = "refs/andromity/snapshots"
+GIT_MISSING = ("Git is not installed or not on PATH. Andromity still edits files, but undo snapshots, "
+               "Changes Review, receipt diffs and pull requests need Git. Install it from "
+               "https://git-scm.com/downloads, then restart Andromity.")
+MISSING_GIT_RECHECK_S = 30.0
+_git_lock = threading.Lock()
+_create_lock = threading.Lock()
+_git_state: dict = {"module": None, "missing_since": None}
+
+
+def _start_gitpython():
+    """Andromity's own git calls run "git" from PATH, so Git counts only when that program is there
+    and GitPython can start it too."""
+    if shutil.which("git") is None:
+        return None
+    try:
+        loaded = sys.modules.get("git")
+        if loaded is not None and hasattr(loaded, "refresh"):
+            loaded.refresh()
+        import git
+    except Exception:
+        log.warning("GitPython could not start the git program")
+        return None
+    if not getattr(git, "GIT_OK", True):
+        log.warning("GitPython could not start the git program")
+        return None
+    return git
+
+
+def _gitpython():
+    """The GitPython module, or None when Git is missing or GitPython cannot start it.
+    A working Git is remembered; a missing one is checked again after MISSING_GIT_RECHECK_S."""
+    module = _git_state["module"]
+    if module is not None:
+        return module
+    with _git_lock:
+        if _git_state["module"] is not None:
+            return _git_state["module"]
+        missing_since = _git_state["missing_since"]
+        if missing_since is not None and time.monotonic() - missing_since < MISSING_GIT_RECHECK_S:
+            return None
+        module = _start_gitpython()
+        _git_state["module"] = module
+        _git_state["missing_since"] = None if module is not None else time.monotonic()
+        return module
+
+
+def git_available() -> bool:
+    """True when a git program is on PATH and GitPython can start it."""
+    return _gitpython() is not None
+
+
+def git_known_missing() -> bool:
+    """True when the last check found no usable Git; never starts a new check."""
+    return _git_state["module"] is None and _git_state["missing_since"] is not None
+
+
+def git_went_missing() -> None:
+    """Forget a working Git after a git command could not be found."""
+    with _git_lock:
+        _git_state["module"] = None
+        _git_state["missing_since"] = time.monotonic()
+
+
+def is_git_not_found(error: BaseException) -> bool:
+    return type(error).__name__ == "GitCommandNotFound"
+
+
+def without_repository(reason: str) -> str:
+    return reason if git_available() else GIT_MISSING
 
 
 def snapshot_branch_checked_out(repo: "Repo") -> bool:
@@ -125,12 +198,14 @@ async def run_restoration(function: Callable[..., Any], *args: Any) -> Any:
 
 
 def get_repo(path: Optional[Path] = None) -> Optional["Repo"]:
-    from git import Repo, InvalidGitRepositoryError, NoSuchPathError  # lazy
+    git = _gitpython()
+    if git is None:
+        return None
     if path is None:
         path = Path.cwd()
     try:
-        return Repo(path, search_parent_directories=True)
-    except (InvalidGitRepositoryError, NoSuchPathError):
+        return git.Repo(path, search_parent_directories=True)
+    except (git.InvalidGitRepositoryError, git.NoSuchPathError):
         return None
 
 
@@ -139,9 +214,12 @@ def ensure_git_tracking(project_path: Path) -> tuple["Repo", bool]:
     Ensure the project folder has a git repo.
     If none exists, initialise one with a sensible .gitignore and an
     initial 'andromity: baseline' commit so snapshots always work.
+    Only call this after the person asked for a repository; see create_repository.
 
     Returns (repo, was_just_created).
     """
+    if _gitpython() is None:
+        raise RuntimeError(GIT_MISSING)
     from git import Repo, InvalidGitRepositoryError, NoSuchPathError
 
     # Already inside a git repo — nothing to do.
@@ -166,6 +244,7 @@ def ensure_git_tracking(project_path: Path) -> tuple["Repo", bool]:
             "*.db\n*.sqlite\n"
             ".DS_Store\n",
             encoding="utf-8",
+            newline="\n",
         )
 
     # Stage everything and create baseline commit.
@@ -176,6 +255,243 @@ def ensure_git_tracking(project_path: Path) -> tuple["Repo", bool]:
         pass
 
     return repo, True
+
+
+def has_repository(path: Path) -> bool:
+    try:
+        repo = get_repo(path)
+    except Exception:
+        return True
+    if repo is None:
+        return False
+    repo.close()
+    return True
+
+
+class RepositoryRefusal(ValueError):
+    """Why create_repository declined, worded to show to the person."""
+
+
+_FALLBACK_IDENTITY = ("-c", "user.name=Andromity", "-c", "user.email=andromity@localhost")
+_GIT_LOCATION_VARIABLES = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                           "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+                           "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_CONFIG",
+                           "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_TEMPLATE_DIR", "GIT_PREFIX"}
+_NEW_REPOSITORY_GITIGNORE = (
+    "# Andromity — auto-generated .gitignore\n"
+    "__pycache__/\n*.pyc\n*.pyo\n"
+    "venv/\n.venv/\nenv/\n"
+    "node_modules/\n.next/\ndist/\nbuild/\n"
+    ".env\n.env.*\n"
+    "*.db\n*.sqlite\n"
+    ".DS_Store\n"
+    ".andromity/\n"
+)
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except (OSError, ValueError):
+        return os.path.normcase(str(a)) == os.path.normcase(str(b))
+
+
+def _is_home_or_root(path: Path) -> bool:
+    """A drive root, the home folder, or a folder that contains the home folder."""
+    if os.path.normcase(str(path)) == os.path.normcase(str(path.parent)):
+        return True
+    try:
+        home = Path.home()
+    except (RuntimeError, OSError, KeyError):
+        return False
+    if _same_path(path, home):
+        return True
+    try:
+        resolved_home = home.resolve()
+    except (OSError, RuntimeError):
+        resolved_home = home
+    return any(_same_path(path, parent) for parent in resolved_home.parents)
+
+
+def repository_can_be_offered(path: Path) -> bool:
+    try:
+        return not _is_home_or_root(Path(path).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _clean_git_environment() -> dict:
+    return {key: value for key, value in os.environ.items()
+            if key.upper() not in _GIT_LOCATION_VARIABLES
+            and not key.upper().startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+
+
+def _run_git(command: List[str], cwd: Path, env: dict, stdin: Optional[str] = None) -> "subprocess.CompletedProcess[str]":
+    import subprocess
+    return subprocess.run(command, cwd=str(cwd), env=env, capture_output=True, text=True, input=stdin,
+                          encoding="utf-8", errors="replace", timeout=600)
+
+
+def _baseline_files(path: Path, names: List[str]) -> List[str]:
+    """The files the first commit may hold: none the tool policy keeps from the model, none of
+    Andromity's own folder, and none reached through a link or junction that leaves the folder."""
+    from andromity.core.security import is_sensitive_path
+    inside: dict = {}
+
+    def stays_inside(folder: str) -> bool:
+        if folder not in inside:
+            try:
+                (path / folder).resolve().relative_to(path)
+                inside[folder] = True
+            except (OSError, RuntimeError, ValueError):
+                inside[folder] = False
+        return inside[folder]
+
+    kept = []
+    for name in names:
+        if not name or name.endswith("/") or name.split("/", 1)[0] == ".andromity":
+            continue
+        if is_sensitive_path(name, str(path)):
+            continue
+        folder = name.rsplit("/", 1)[0] if "/" in name else ""
+        if folder and not stays_inside(folder):
+            continue
+        kept.append(name)
+    return kept
+
+
+def _missing_identity(stderr: str) -> bool:
+    text = stderr.lower()
+    return "identity" in text or "empty ident" in text or "user.email" in text
+
+
+def _write_new_gitignore(path: Path) -> bool:
+    target = path / ".gitignore"
+    if os.path.lexists(target):
+        return False
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(target, flags, 0o644)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(_NEW_REPOSITORY_GITIGNORE.encode("utf-8"))
+    return True
+
+
+def _remove_new_git_directory(git_dir: Path) -> None:
+    import stat
+
+    def writable_then_retry(function, target, _info):
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            function(target)
+        except OSError:
+            pass
+
+    if git_dir.is_symlink():
+        return
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(git_dir, onexc=writable_then_retry)
+    else:
+        shutil.rmtree(git_dir, onerror=writable_then_retry)
+
+
+def _refuse_path(project_path: Any) -> Path:
+    if not isinstance(project_path, (str, os.PathLike)):
+        raise RepositoryRefusal("Open a folder first.")
+    raw = os.fspath(project_path)
+    if not isinstance(raw, str) or not raw.strip() or "\0" in raw or not os.path.isabs(raw):
+        raise RepositoryRefusal("Open a folder first.")
+    try:
+        path = Path(raw).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise RepositoryRefusal("This folder doesn't exist.") from None
+    if not path.is_dir():
+        raise RepositoryRefusal("This path isn't a folder.")
+    if _is_home_or_root(path):
+        raise RepositoryRefusal("Andromity won't create a repository in your home folder, a folder that holds it, "
+                                "or a drive root. Open a project folder instead.")
+    return path
+
+
+def create_repository(project_path: Union[Path, str], allowed: Optional[Callable[[Path], bool]] = None) -> str:
+    """Creates a repository in project_path and commits its current files, only when the person asked.
+    `allowed` is checked against the resolved folder. Returns the repository root.
+    Raises RepositoryRefusal with a message fit to show; nothing is left behind on failure."""
+    path = _refuse_path(project_path)
+    if not git_available():
+        raise RepositoryRefusal(GIT_MISSING)
+    if allowed is not None and not allowed(path):
+        raise RepositoryRefusal("Trust this folder before creating a repository.")
+    broken = RepositoryRefusal("This folder already has a .git entry that Git can't use. Fix or remove it first.")
+    with _create_lock:
+        try:
+            existing = get_repo(path)
+        except Exception:
+            if os.path.lexists(path / ".git"):
+                raise broken from None
+            raise RepositoryRefusal("Git couldn't read the repository around this folder.") from None
+        if existing is not None:
+            where = existing.working_tree_dir or existing.git_dir
+            existing.close()
+            raise RepositoryRefusal(f"This folder is already in a Git repository at {where}.")
+        if os.path.lexists(path / ".git"):
+            raise broken
+        try:
+            os.mkdir(path / ".git")
+        except FileExistsError:
+            raise RepositoryRefusal("This folder is already in a Git repository.") from None
+        except OSError:
+            raise RepositoryRefusal("Andromity couldn't write in this folder.") from None
+        wrote_gitignore = False
+        try:
+            env = _clean_git_environment()
+            started = _run_git(["git", *NO_REPO_PROGRAMS, "init", "-q", "--template=", str(path)], path, env)
+            if started.returncode != 0:
+                raise RepositoryRefusal("Git couldn't create the repository. Run git init in this folder yourself.")
+            wrote_gitignore = _write_new_gitignore(path)
+            from git import Repo
+            repo = Repo(str(path))
+            try:
+                git = safe_git_command(repo)
+            finally:
+                repo.close()
+            unreadable = RepositoryRefusal("Git couldn't read some files in this folder, for example files another "
+                                           "program has open. Close them and try again.")
+            listed = _run_git([*git, "ls-files", "--others", "--exclude-standard", "-z"], path, env)
+            if listed.returncode != 0:
+                raise unreadable
+            files = _baseline_files(path, listed.stdout.split("\0"))
+            if files:
+                literal = {key: value for key, value in env.items()
+                           if key.upper() not in {"GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"}}
+                literal["GIT_LITERAL_PATHSPECS"] = "1"
+                staged = _run_git([*git, "add", "--pathspec-from-file=-", "--pathspec-file-nul"], path, literal,
+                                  "\0".join(files))
+                if staged.returncode != 0:
+                    raise unreadable
+            commit = [*git, "commit", "-q", "--no-verify", "--allow-empty", "-m", "andromity: baseline snapshot"]
+            made = _run_git(commit, path, env)
+            if made.returncode != 0 and _missing_identity(made.stderr):
+                made = _run_git([commit[0], *_FALLBACK_IDENTITY, *commit[1:]], path, env)
+            if made.returncode != 0:
+                raise RepositoryRefusal("Git created the repository but couldn't make the first commit. "
+                                        "Commit the files yourself, then undo can restore them.")
+            return str(path)
+        except BaseException as exc:
+            _remove_new_git_directory(path / ".git")
+            if wrote_gitignore:
+                try:
+                    (path / ".gitignore").unlink()
+                except OSError:
+                    pass
+            if isinstance(exc, RepositoryRefusal):
+                raise
+            if isinstance(exc, Exception):
+                log.warning("Creating a repository failed: %s", type(exc).__name__)
+                raise RepositoryRefusal("Git couldn't create the repository. Run git init in this folder yourself.") from None
+            raise
 
 
 def create_pre_edit_snapshot(
@@ -193,6 +509,8 @@ def create_pre_edit_snapshot(
     or None on failure.
     """
     import os, tempfile
+    if _gitpython() is None:
+        return None
     from git.exc import GitCommandError
     try:
         if isinstance(repo_or_path, (str, Path)):
@@ -250,14 +568,16 @@ def create_pre_edit_snapshot(
                     except (ValueError, Exception):
                         continue
                 if rel_targets:
-                    repo.git.execute([*git, "add", "-A", "--"] + [":(literal)" + name for name in rel_targets], env=env)
+                    repo.git.execute([*git, "add", "-A", "--", *(":(literal)" + name for name in rel_targets),
+                                      _NOT_ANDROMITY], env=env)
             else:
                 # A workspace can be a subfolder of a larger repository.
                 if scope != work_dir.resolve():
                     repo.git.execute([*git, "read-tree", head_commit], env=env)
-                    repo.git.execute([*git, "add", "-A", "--", ":(literal)" + scope.relative_to(work_dir.resolve()).as_posix()], env=env)
+                    repo.git.execute([*git, "add", "-A", "--", ":(literal)" + scope.relative_to(work_dir.resolve()).as_posix(),
+                                      _NOT_ANDROMITY], env=env)
                 else:
-                    repo.git.execute([*git, "add", "-A"], env=env)
+                    repo.git.execute([*git, "add", "-A", "--", ".", _NOT_ANDROMITY], env=env)
             # Write the tree from the temp index.
             tree_hash = repo.git.execute([*git, "write-tree"], env=env).strip()
         finally:
@@ -268,9 +588,13 @@ def create_pre_edit_snapshot(
 
         # ── Create a real commit object on the shadow branch ────────────────
         git = safe_git_command(repo)
-        snap_hash = repo.git.execute(
-            [*git, "commit-tree", tree_hash, "-p", snap_base, "-m", "andromity: pre-turn snapshot"]
-        ).strip()
+        commit_tree = ["commit-tree", tree_hash, "-p", snap_base, "-m", "andromity: pre-turn snapshot"]
+        try:
+            snap_hash = repo.git.execute([*git, *commit_tree]).strip()
+        except GitCommandError as exc:
+            if not _missing_identity(str(exc.stderr or "")):
+                raise
+            snap_hash = repo.git.execute([git[0], *_FALLBACK_IDENTITY, *git[1:], *commit_tree]).strip()
 
         repo.git.execute([*git, "update-ref", snap_ref, snap_hash])
         return snap_hash
@@ -325,13 +649,21 @@ def status_entries(repo: "Repo") -> list[dict]:
     return entries
 
 
+# Andromity's own folder is never part of a snapshot or a restore, whatever the ignore files say.
+_NOT_ANDROMITY = ":(exclude,glob)**/.andromity/**"
+
+
+def _andromity_owned(path: str) -> bool:
+    return ".andromity" in path.replace("\\", "/").split("/")[:-1]
+
+
 def restore_snapshot(repo: "Repo", commit_hash: str, files: Optional[List[str]] = None) -> bool:
     """Restore worktree files only; preserve HEAD and the user's staging area."""
     try:
         commit = repo.commit(commit_hash)
         if files is None:
             # Compatibility for explicit full restores. Session undo passes recorded paths.
-            current = [entry["path"] for entry in status_entries(repo)]
+            current = [entry["path"] for entry in status_entries(repo) if not _andromity_owned(entry["path"])]
             snapshot = repo.git.ls_tree("-rz", "--name-only", commit.hexsha).split("\0")
             files = list(dict.fromkeys([*current, *(name for name in snapshot if name)]))
         paths = [repository_path(repo, name)[1] for name in files]
@@ -491,41 +823,64 @@ def get_file_diff(repo: Repo, rel_path: str) -> str:
         return ""
 
 
-def ensure_gitignore_entry(project_path: str, pattern: str) -> None:
-    """Idempotently add `pattern` to <project_path>/.gitignore.
-    Never raises — best-effort only."""
+def _exclude_locally(project_path: Path, pattern: str) -> None:
+    """Keeps `pattern` out of Git through the repository's own `info/exclude`, which is never
+    committed, so the project's `.gitignore` stays the person's. Best effort; never raises."""
     try:
-        gi = Path(project_path) / ".gitignore"
-        existing = gi.read_text(encoding="utf-8") if gi.exists() else ""
-        lines = existing.splitlines()
-        # Already present (exact or trailing slash variants)
-        normalised = pattern.rstrip("/")
-        for line in lines:
-            if line.strip().rstrip("/") == normalised:
-                return
-        # Append with a blank separator if file is non-empty and doesn't end with newline
-        sep = "\n" if existing and not existing.endswith("\n") else ""
-        with gi.open("a", encoding="utf-8") as f:
-            f.write(f"{sep}{pattern}\n")
+        repo = get_repo(project_path)
     except Exception:
-        pass
+        return
+    if repo is None:
+        return
+    try:
+        exclude = Path(repo.common_dir) / "info" / "exclude"
+    except Exception:
+        return
+    finally:
+        repo.close()
+    try:
+        if exclude.is_symlink() or exclude.parent.is_symlink():
+            return
+        existing = exclude.read_text(encoding="utf-8", errors="replace") if exclude.is_file() else ""
+        if any(line.strip().rstrip("/") == pattern.rstrip("/") for line in existing.splitlines()):
+            return
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        separator = "\n" if existing and not existing.endswith("\n") else ""
+        with exclude.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(f"{separator}{pattern}\n")
+    except OSError:
+        log.debug("Could not add %s to the repository's info/exclude", pattern)
+
+
+# Opening a repository with GitPython ends in two full garbage collections on Windows, and every
+# Session built for a project lands here, so each project is set up once per process.
+_excluded_projects: set = set()
+
+
+def _has_git_entry(path: Path) -> bool:
+    return any(os.path.lexists(folder / ".git") for folder in (path, *path.parents))
 
 
 def ensure_clean_project_andromity(project_path: str) -> None:
-    """Ensure .andromity/ is gitignored in the project root and create an internal
-    .andromity/.gitignore to prevent transient logs and cron outputs from polluting Git."""
+    """Keep .andromity/ out of Git through the repository's info/exclude, and give .andromity
+    its own .gitignore so transient logs and cron outputs never reach a commit."""
     try:
+        from andromity.config import config
         p = Path(project_path).resolve()
-        if not p.is_dir():
+        if not p.is_dir() or not config.is_trusted(str(p)):
             return
-        # 1. Ensure project root .gitignore ignores .andromity/
-        ensure_gitignore_entry(str(p), ".andromity/")
+        key = os.path.normcase(str(p))
+        if key not in _excluded_projects:
+            if not _has_git_entry(p) or not has_repository(p):
+                return
+            _exclude_locally(p, ".andromity/")
+            _excluded_projects.add(key)
 
         # 2. If .andromity exists, ensure internal .gitignore ignores temporary runtime artifacts
         andromity_dir = p / ".andromity"
-        if andromity_dir.exists() and andromity_dir.is_dir():
+        if andromity_dir.is_dir() and andromity_dir.resolve() == andromity_dir:
             internal_gi = andromity_dir / ".gitignore"
-            if not internal_gi.exists():
+            if not os.path.lexists(internal_gi):
                 internal_gi.write_text(
                     "# Ignore transient session and cron runtime logs\n"
                     "cron_runs/\n"

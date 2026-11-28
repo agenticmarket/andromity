@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as vm from "node:vm";
 import { getUsageScript } from "../src/panels/usage/usageScript.js";
 import { decodeUsagePng } from "../src/panels/usage/usageImage.js";
+import { pngBuffer, pngDataUrl } from "./helpers/pngFixture.js";
 
 const Module = require("module");
 const originalRequire = Module.prototype.require;
@@ -157,14 +158,11 @@ it("creates all nine card variants with exact dimensions, real logo, optional co
 });
 
 function png(): string {
-  const bytes = Buffer.alloc(24);
-  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(bytes);
-  bytes.write("IHDR", 12, "ascii"); bytes.writeUInt32BE(1080, 16); bytes.writeUInt32BE(1080, 20);
-  return "data:image/png;base64," + bytes.toString("base64");
+  return pngDataUrl(1080, 1080);
 }
 
 it("bounds PNG payloads and rejects other image types and invalid headers", () => {
-  assert.equal(decodeUsagePng(png()).length, 24);
+  assert.equal(decodeUsagePng(png()).length, pngBuffer(1080, 1080).length);
   for (const value of [null, "data:image/svg+xml;base64,AAAA", "data:image/png;base64,AAAA", "x".repeat(12_000_001)]) assert.throws(() => decodeUsagePng(value));
 });
 

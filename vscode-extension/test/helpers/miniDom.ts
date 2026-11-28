@@ -61,6 +61,28 @@ export class MiniElement extends MiniNode {
   get title(): string { return this.getAttribute("title") || ""; }
   set title(v: string) { this.setAttribute("title", v); }
   get className(): string { return this.getAttribute("class") || ""; }
+  set className(value: string) { this.setAttribute("class", value); }
+  get firstChild(): MiniNode | null { return this.children[0] ?? null; }
+  appendChild<T extends MiniNode>(child: T): T {
+    if (child.parent) child.parent.children = child.parent.children.filter((c) => c !== child);
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+  removeChild<T extends MiniNode>(child: T): T {
+    this.children = this.children.filter((c) => c !== child);
+    child.parent = null;
+    return child;
+  }
+  insertBefore<T extends MiniNode>(child: T, reference: MiniNode | null): T {
+    if (child.parent) child.parent.children = child.parent.children.filter((c) => c !== child);
+    child.parent = this;
+    const at = reference ? this.children.indexOf(reference) : -1;
+    if (at < 0) this.children.push(child); else this.children.splice(at, 0, child);
+    return child;
+  }
+  get parentNode(): MiniElement | null { return this.parent; }
+  focus() { this.ownerDocument.activeElement = this; }
   get classList() {
     const el = this;
     const list = () => el.className.split(/\s+/).filter(Boolean);
@@ -88,7 +110,7 @@ export class MiniElement extends MiniNode {
     return this.children.map((c) => (c instanceof MiniText ? c.data : (c as MiniElement).textContent)).join("");
   }
   set textContent(text: string) {
-    this.children = [];
+    this.detachChildren();
     const node = new MiniText(String(text ?? ""));
     node.parent = this;
     this.children.push(node);
@@ -98,9 +120,19 @@ export class MiniElement extends MiniNode {
     return this.children.map((c) => (c instanceof MiniText ? encodeText(c.data) : (c as MiniElement).outerHTML)).join("");
   }
   set innerHTML(html: string) {
-    this.children = [];
+    this.detachChildren();
     parseInto(this, String(html));
     if (this.tagName === "SELECT") this.syncSelect();
+  }
+
+  private detachChildren() {
+    for (const child of this.children) child.parent = null;
+    this.children = [];
+  }
+
+  contains(node: unknown): boolean {
+    for (let el = node instanceof MiniNode ? node : null; el; el = el.parent) if (el === this) return true;
+    return false;
   }
 
   get outerHTML(): string {
@@ -180,10 +212,11 @@ export class MiniElement extends MiniNode {
 
   dispatchEvent(event: MiniEvent): boolean {
     if (!event.target) event.target = this;
-    let el: MiniElement | null = this;
-    while (el && !event.propagationStopped) {
+    const path: MiniElement[] = [];
+    for (let el: MiniElement | null = this; el; el = el.parent) path.push(el);
+    for (const el of path) {
+      if (event.propagationStopped) break;
       for (const fn of el.listeners.get(event.type) || []) fn(event);
-      el = el.parent;
     }
     return !event.defaultPrevented;
   }
@@ -260,6 +293,7 @@ export class MiniDocument {
   querySelector(s: string) { return this.body.querySelector(s); }
   querySelectorAll(s: string) { return this.body.querySelectorAll(s); }
   createElement(tag: string) { return new MiniElement(tag, this); }
+  createTextNode(text: string) { return new MiniText(String(text)); }
 }
 
 export class MiniWindow {
@@ -276,7 +310,7 @@ export function dangerousNodes(doc: MiniDocument): string[] {
   for (const el of doc.body.descendants()) {
     if (["SCRIPT", "IMG", "IFRAME", "OBJECT", "EMBED", "SVG", "STYLE", "LINK", "META", "A", "FORM"].includes(el.tagName)) bad.push(el.tagName);
     for (const [name, value] of el.attributes) {
-      if (name.startsWith("on") || name === "src" || name === "href" || name === "srcdoc" || /javascript:/i.test(value) && name !== "title" && !name.startsWith("data-") && name !== "aria-label") {
+      if (name.startsWith("on") || name === "src" || name === "href" || name === "srcdoc" || /javascript:/i.test(value) && name !== "title" && name !== "value" && !name.startsWith("data-") && name !== "aria-label") {
         bad.push(`${el.tagName}[${name}]`);
       }
     }

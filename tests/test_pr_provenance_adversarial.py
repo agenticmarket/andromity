@@ -48,11 +48,11 @@ def repo_root(tmp_path, gitenv):
     (root / "old.txt").write_bytes(b"keep me\nsame content\n")
     (root / "gone.txt").write_bytes(b"to delete\n")
     git(root, "init", "-q", "-b", "main")
+    config.set_trusted(str(root))
     ensure_clean_project_andromity(str(root))  # the engine adds .andromity/ to .gitignore; part of the base
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "base")
     git(root, "checkout", "-q", "-b", "feature")
-    config.set_trusted(str(root))
     return root
 
 
