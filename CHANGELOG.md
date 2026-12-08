@@ -2,6 +2,11 @@
 
 All notable changes to Andromity are tracked here. We follow semantic versioning.
 
+## [Unreleased]
+
+### Security
+- **Search can't read or probe files outside the project through a link.** A repository could hold a link with a harmless name that points at a file elsewhere on the machine, and the built-in search used when ripgrep and `git grep` are missing would return that file's lines. Search and file listing now follow a link only when it stays inside the project, never enter linked folders (symbolic links and Windows junctions), and skip anything that isn't a regular file. Results from ripgrep and `git grep` are checked the same way (a stray line break inside a matched line can no longer carry text from a withheld file past that check), and ripgrep is told not to follow links even when the user's own ripgrep config asks it to. `list_dir` shows a link that leaves the project as not followed, without its size or type.
+
 ## [0.2.28] — 2026-11-27
 
 ### Added
