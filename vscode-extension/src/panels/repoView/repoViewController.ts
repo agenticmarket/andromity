@@ -473,7 +473,7 @@ export class RepoViewController {
       const mine = repo.localOwner?.toLowerCase();
       const match = pulls.find((item) => {
         const owner = item.headOwner ?? (item.crossRepository ? null : repo.owner);
-        return item.headRef === name && (!mine || owner?.toLowerCase() === mine);
+        return item.headRef === line(name, 255) && (!mine || owner?.toLowerCase() === mine);
       });
       if (repo === this.current) this.branch = { name, number: match?.number ?? null };
     } catch {

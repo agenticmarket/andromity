@@ -77,20 +77,23 @@ def _record_unprocessable_rejections() -> None:
     openai_llm.drop_params_from_unprocessable_entity_error = recording
 
 
-_NAMED_STREAM_ERRORS = (
-    ("rate_limit", 429), ("context_length", 400), ("invalid_request", 400), ("insufficient_quota", 402),
-    ("insufficient_credits", 402), ("payment_required", 402), ("authentication", 401), ("permission", 403),
-)
+def _status_named(value: Any) -> Optional[int]:
+    """The HTTP status an error code or type given as a word stands for."""
+    name = _identifier(value) or ""
+    if name in _CREDIT_CODES:
+        return 402
+    if name in _RATE_CODES:
+        return 429
+    return next((status for status, names in _NAMED_STATUSES if name in names), None)
 
 
-def _stream_error(error: Any) -> Dict[str, Any]:
-    """An OpenRouter stream error in the shape LiteLLM can read: a numeric code, the words to show, nothing else."""
+def _stream_error(error: Any) -> Tuple[int, Dict[str, Any]]:
+    """The status an OpenRouter stream error stands for, and its words, code and type without anything it echoes."""
     error = error if isinstance(error, dict) else {"message": error if isinstance(error, str) else ""}
-    code = _as_status(error.get("code"))
-    if code is None:
-        named = f"{error.get('code')} {error.get('type')}".lower()
-        code = next((status for word, status in _NAMED_STREAM_ERRORS if word in named), 502)
-    return {"message": _upstream_message(error) or _said(error) or _UNREADABLE_REPLY, "code": code, "metadata": {}}
+    code, kind = error.get("code"), error.get("type")
+    status = _as_status(code) or _status_named(code) or _status_named(kind) or 502
+    words = _upstream_message(error) or redact_credentials(" ".join(_said(error).split())) or _UNREADABLE_REPLY
+    return status, {"message": words, "code": code, "type": kind}
 
 
 def _read_openrouter_stream_errors() -> None:
@@ -107,12 +110,13 @@ def _read_openrouter_stream_errors() -> None:
     @functools.wraps(original)
     def reading(self, chunk):
         if isinstance(chunk, dict) and chunk.get("error"):
-            chunk = {**chunk, "error": _stream_error(chunk["error"])}
+            status, body = _stream_error(chunk["error"])
+            failure = OpenRouterException(message=body["message"], status_code=status, headers={})
+            failure.body = body
+            raise failure
         try:
             return original(self, chunk)
         except OpenRouterException as e:
-            if isinstance(chunk, dict) and chunk.get("error"):
-                raise
             raise OpenRouterException(message=_UNREADABLE_REPLY, status_code=502, headers={}) from e
 
     reading._reads_errors = True
@@ -1085,6 +1089,12 @@ _MARKUP = re.compile(
     r"</?(?:!doctype|html|head|body|title|meta|link|style|script|div|span|p|br|hr|h[1-6]|center|pre|code|a|b|i|img|table|tr|td|ul|ol|li)"
     r"(?:\s[^<>]{0,500})?/?>", re.IGNORECASE)
 _CLIENT_ADVICE = re.compile(r"Handle with `litellm\.\w{1,60}`\.?")
+_NAMED_STATUSES = (
+    (400, ("context_length_exceeded", "invalid_request", "invalid_request_error", "invalid_prompt")),
+    (401, ("invalid_api_key", "authentication_error", "unauthorized")),
+    (403, ("permission_error", "permission_denied", "forbidden")),
+    (404, ("model_not_found", "not_found_error")),
+)
 _STALL_PHRASES = ("stalled", "watchdog", "first token", "timed out")
 _SIGN_IN_PHRASES = ("sign in", "sign-in", "signin", "log in", "login", "authentication token", "expired")
 _GATEWAY_CONTEXT_CODES = ("prompt_too_large", "payload_too_large", "context_length_exceeded")
@@ -1274,10 +1284,22 @@ def _json_error_in_text(text: str) -> Dict[str, Any]:
             if isinstance(error, dict):
                 return error
             if isinstance(error, str) and error.strip():
-                return {"message": error.strip()}
+                return {**{key: value for key, value in data.items() if key != "error"}, "message": error.strip()}
             if any(key in data for key in ("message", "type", "code", "detail")):
                 return data
         start = text.find("{", start + 1)
+    return {}
+
+
+def _reply_body(chain: List[BaseException]) -> Dict[str, Any]:
+    """The JSON object a provider replied with, for a client library that kept only the text of its `error`."""
+    for exc in chain:
+        try:
+            data = json.loads(getattr(exc, "response").text[:_MESSAGE_LIMIT])
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            return data
     return {}
 
 
@@ -1289,7 +1311,7 @@ def _chain_body(chain: List[BaseException]) -> Dict[str, Any]:
         if isinstance(inner, dict):
             return inner
         if isinstance(inner, str) and inner.strip() and not _HTML_PAGE.search(inner):
-            return {**(body if isinstance(body, dict) else {}), "message": inner.strip()}
+            return {**(body if isinstance(body, dict) else _reply_body(chain)), "message": inner.strip()}
         if isinstance(body, dict) and body:
             return body
     return {}
@@ -1594,7 +1616,8 @@ def classify_error_info(
     )
     is_rate = status == 429 or bool(set(body_codes) & _RATE_CODES) or (no_status and (
         "RateLimitError" in names or has_code("429") or mentions(_RATE_PHRASES)))
-    is_context = not server_error and (mentions(_CONTEXT_PHRASES) or "ContextWindowExceededError" in names)
+    is_context = not server_error and (
+        mentions(_CONTEXT_PHRASES) or "ContextWindowExceededError" in names or "context_length_exceeded" in body_codes)
     is_outage = (status is not None and 500 <= status <= 504) or ((status is None or server_error) and (
         _identifier(body.get("type")) in _OUTAGE_TYPES
         or bool(names & {"ServiceUnavailableError", "BadGatewayError"}) or mentions(_OUTAGE_PHRASES))) or refuses_for(_DOWN_PHRASES)
