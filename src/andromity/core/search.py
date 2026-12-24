@@ -2,6 +2,7 @@ import fnmatch
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -65,6 +66,80 @@ DEFAULT_EXCLUDED_FILES: Set[str] = {
 }
 
 MAX_LINE_CHARS = 250
+MAX_SEARCHED_FILE_BYTES = 5 * 1024 * 1024
+
+
+def _output_lines(raw: bytes) -> List[str]:
+    """Split search output on newlines only, so a stray CR, form feed or Unicode separator inside
+    a matched line can't turn one line into several that no longer carry their file name."""
+    return [line for line in raw.decode("utf-8", errors="replace").split("\n") if line.strip()]
+
+
+def _plain_path(path: "os.PathLike[str] | str") -> str:
+    text = os.fspath(path)
+    if sys.platform == "win32":
+        if text.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + text[8:]
+        if text.startswith("\\\\?\\"):
+            return text[4:]
+    return text
+
+
+def is_link(path: "os.PathLike[str] | str") -> bool:
+    """True for a symbolic link and, on Windows, a directory junction."""
+    try:
+        info = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return getattr(info, "st_reparse_tag", 0) in (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT)
+
+
+def _real_path(path: "os.PathLike[str] | str") -> Optional[Path]:
+    try:
+        return Path(os.path.realpath(_plain_path(path)))
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _is_inside(path: Path, boundary: Path) -> bool:
+    try:
+        path.relative_to(boundary)
+        return True
+    except ValueError:
+        return False
+
+
+def resolves_inside(path: "os.PathLike[str] | str", boundary: "os.PathLike[str] | str") -> bool:
+    """True when `path`, with every link followed, lands inside `boundary`."""
+    resolved = _real_path(path)
+    fence = _real_path(boundary)
+    return resolved is not None and fence is not None and _is_inside(resolved, fence)
+
+
+def readable_target(path: Path, boundary: Path) -> Optional[Path]:
+    """The file to open for `path`: itself, or where a link leads when that stays inside `boundary`."""
+    if not is_link(path):
+        return path
+    resolved = _real_path(path)
+    if resolved is None or not _is_inside(resolved, boundary):
+        return None
+    return resolved
+
+
+def _regular_file_size(path: Path) -> Optional[int]:
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+
+def _fence(boundary: "Optional[os.PathLike[str] | str]", root: Path) -> Path:
+    if boundary is None:
+        return root
+    return _real_path(boundary) or root
 
 
 def _truncate_line(line: str, max_chars: int = MAX_LINE_CHARS) -> str:
@@ -322,11 +397,13 @@ def grep_search(
     max_results: int = 50,
     multiline: bool = False,
     skip_file: Optional[Callable[[Path], bool]] = None,
+    boundary: "Optional[os.PathLike[str] | str]" = None,
 ) -> str:
     """
     Search for a text pattern across the codebase.
     Uses ripgrep (`rg`) -> `git grep` -> Python fallback.
     Automatically respects .gitignore and ignores heavy/cache folders.
+    Nothing whose real location is outside `boundary` (default: the search path) is returned.
     """
     if not query.strip():
         return "Error: query cannot be empty."
@@ -334,6 +411,9 @@ def grep_search(
     search_path = Path(path).resolve()
     if not search_path.exists():
         return f"Error: Path '{path}' does not exist."
+    fence = _fence(boundary, search_path)
+    if not resolves_inside(search_path, fence):
+        return f"Error: Path '{path}' is outside the folder this search is limited to."
 
     # Expand brace patterns like *.{ts,tsx,js,jsx} → [*.ts, *.tsx, *.js, *.jsx]
     expanded_patterns = _expand_brace_pattern(file_pattern)
@@ -347,6 +427,7 @@ def grep_search(
                 "--line-number",
                 "--no-heading",
                 "--color=never",
+                "--no-follow",
                 f"--max-count={max_results * 2}",
             ]
             if multiline:
@@ -370,15 +451,13 @@ def grep_search(
             result = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
                 timeout=10,
-                errors="replace",
                 close_fds=True,
                 stdin=subprocess.DEVNULL,
             )
-            if result.returncode == 0 and result.stdout.strip():
-                lines = result.stdout.strip().splitlines()
-                return _format_grep_output(lines, search_path, max_results, skip_file)
+            lines = _output_lines(result.stdout)
+            if result.returncode == 0 and lines:
+                return _format_grep_output(lines, search_path, max_results, skip_file, fence=fence)
             elif result.returncode == 1:
                 return f"No matches found for '{query}' in {path}."
         except Exception as e:
@@ -424,16 +503,15 @@ def grep_search(
                 result = subprocess.run(
                     cmd,
                     capture_output=True,
-                    text=True,
                     cwd=git_cwd,
                     timeout=10,
-                    errors="replace",
                     close_fds=True,
                     stdin=subprocess.DEVNULL,
                     env=git_env,
                 )
-                if result.returncode == 0 and result.stdout.strip():
-                    all_git_lines.extend(result.stdout.strip().splitlines())
+                git_lines = _output_lines(result.stdout)
+                if result.returncode == 0 and git_lines:
+                    all_git_lines.extend(git_lines)
                 elif result.returncode == 1:
                     no_match_count += 1
                 # rc >= 2 means git error — fall through silently
@@ -445,7 +523,7 @@ def grep_search(
                     if match and not _is_excluded_path(Path(match.group(1)), search_path):
                         filtered.append(line)
                 if filtered:
-                    return _format_grep_output(filtered, search_path, max_results, skip_file, Path(git_cwd))
+                    return _format_grep_output(filtered, search_path, max_results, skip_file, Path(git_cwd), fence)
             # All patterns returned no-match → definitive empty result, no need for Python fallback
             if no_match_count == len(expanded_patterns):
                 return f"No matches found for '{query}' in {path}."
@@ -453,7 +531,7 @@ def grep_search(
             log.warning("git grep failed, falling back: %s", e)
 
     # 3. Pure Python fallback (Tier 3) — last resort with hard 8s timeout
-    return _python_grep(query, search_path, case_sensitive, expanded_patterns, max_results, skip_file=skip_file)
+    return _python_grep(query, search_path, case_sensitive, expanded_patterns, max_results, skip_file=skip_file, boundary=fence)
 
 
 def _is_git_worktree(path: Path) -> bool:
@@ -480,9 +558,12 @@ def _python_grep(
     timeout_s: float = 8.0,
     file_pattern: Optional[str] = None,
     skip_file: Optional[Callable[[Path], bool]] = None,
+    boundary: "Optional[os.PathLike[str] | str]" = None,
 ) -> str:
     """Pure-Python grep fallback. `patterns` is a list of fnmatch-style globs
-    (already brace-expanded). Uses a wall-clock timeout to avoid hanging."""
+    (already brace-expanded). Uses a wall-clock timeout to avoid hanging.
+    Linked folders are never entered; a linked file is read only when it leads inside `boundary`."""
+    fence = _fence(boundary, root)
     import time as _time
     deadline = _time.monotonic() + timeout_s
 
@@ -514,7 +595,9 @@ def _python_grep(
         # Prune excluded directories in-place
         dirnames[:] = [
             d for d in dirnames
-            if d not in DEFAULT_EXCLUDED_DIRS and not (d.startswith(".") and d != ".andromity")
+            if d not in DEFAULT_EXCLUDED_DIRS
+            and not (d.startswith(".") and d != ".andromity")
+            and not is_link(current_dir / d)
         ]
 
         for fname in filenames:
@@ -527,19 +610,21 @@ def _python_grep(
                 continue
             if skip_file and skip_file(file_path):
                 continue
-            # Skip files larger than 5MB in pure Python fallback to prevent memory/CPU stalls
-            try:
-                if file_path.stat().st_size > 5 * 1024 * 1024:
-                    continue
-            except Exception:
-                continue
 
             # Check expanded patterns — file must match at least one
             if active_patterns and not any(fnmatch.fnmatch(fname, p) for p in active_patterns):
                 continue
 
+            target = readable_target(file_path, fence)
+            if target is None:
+                continue
+            # Skip special files and files larger than 5MB in pure Python fallback to prevent memory/CPU stalls
+            size = _regular_file_size(target)
+            if size is None or size > MAX_SEARCHED_FILE_BYTES:
+                continue
+
             try:
-                with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+                with open(target, "r", encoding="utf-8", errors="replace") as f:
                     for line_num, line in enumerate(f, 1):
                         if line_num % 500 == 0 and _time.monotonic() >= deadline:
                             timed_out = True
@@ -592,22 +677,26 @@ def _matches_glob_pattern(rel_path: str, fname: str, pattern: str) -> bool:
     return False
 
 
-_GREP_LINE = re.compile(r"^((?:[A-Za-z]:)?[^:\n]*):(\d+):(.*)$", re.S)
+_GREP_LINE = re.compile(r"^((?:\\\\\?\\)?(?:[A-Za-z]:)?[^:\n]*):(\d+):(.*)$", re.S)
 
 
 def _format_grep_output(lines: List[str], root: Path, max_results: int,
                         skip_file: Optional[Callable[[Path], bool]] = None,
-                        base: Optional[Path] = None) -> str:
-    if skip_file:
+                        base: Optional[Path] = None,
+                        fence: Optional[Path] = None) -> str:
+    if skip_file or fence is not None:
         kept = []
         for raw_line in lines:
             match = _GREP_LINE.match(raw_line)
-            if match:
-                file_path = Path(match.group(1))
-                if not file_path.is_absolute():
-                    file_path = (base or root) / file_path
-                if skip_file(file_path):
-                    continue
+            if not match:
+                continue
+            file_path = Path(match.group(1))
+            if not file_path.is_absolute():
+                file_path = (base or root) / file_path
+            if skip_file and skip_file(file_path):
+                continue
+            if fence is not None and not resolves_inside(file_path, fence):
+                continue
             kept.append(raw_line)
         lines = kept
         if not lines:
@@ -632,15 +721,27 @@ def _format_grep_output(lines: List[str], root: Path, max_results: int,
     return f"{count_msg}:\n" + "\n".join(formatted)
 
 
-def find_files(pattern: str = "*", path: str = ".", max_results: int = 50, contains: Optional[str] = None) -> str:
+def find_files(
+    pattern: str = "*",
+    path: str = ".",
+    max_results: int = 50,
+    contains: Optional[str] = None,
+    boundary: "Optional[os.PathLike[str] | str]" = None,
+    skip_file: Optional[Callable[[Path], bool]] = None,
+) -> str:
     """
     Find files matching a glob pattern (e.g. `*.py`, `*test*`, `src/**/*.tsx`).
     If 'contains' is provided, only files containing that exact string will be returned.
     Excludes node_modules, .venv, .git, and other blacklisted directories.
+    Linked folders are never entered; a linked file is listed only when it leads inside `boundary`
+    (default: the search path).
     """
     root = Path(path).resolve()
     if not root.exists():
         return f"Error: Path '{path}' does not exist."
+    fence = _fence(boundary, root)
+    if not resolves_inside(root, fence):
+        return f"Error: Path '{path}' is outside the folder this search is limited to."
 
     # Expand brace patterns (e.g. `*.{ts,js}`) if present
     expanded_patterns = _expand_brace_pattern(pattern) if ("{" in pattern and "}" in pattern) else [pattern]
@@ -652,12 +753,16 @@ def find_files(pattern: str = "*", path: str = ".", max_results: int = 50, conta
         # Prune excluded directories
         dirnames[:] = [
             d for d in dirnames
-            if d not in DEFAULT_EXCLUDED_DIRS and not (d.startswith(".") and d != ".andromity")
+            if d not in DEFAULT_EXCLUDED_DIRS
+            and not (d.startswith(".") and d != ".andromity")
+            and not is_link(current_dir / d)
         ]
 
         for fname in filenames:
             file_path = current_dir / fname
             if _is_excluded_path(file_path, root):
+                continue
+            if readable_target(file_path, fence) is None:
                 continue
 
             try:
@@ -677,8 +782,14 @@ def find_files(pattern: str = "*", path: str = ".", max_results: int = 50, conta
     if contains:
         filtered_files = []
         for f in matched_files:
+            target = readable_target(Path(f), fence)
+            if target is None or (skip_file and skip_file(Path(f))):
+                continue
+            size = _regular_file_size(target)
+            if size is None or size > MAX_SEARCHED_FILE_BYTES:
+                continue
             try:
-                with open(f, "r", encoding="utf-8", errors="ignore") as file_handle:
+                with open(target, "r", encoding="utf-8", errors="ignore") as file_handle:
                     if contains in file_handle.read():
                         filtered_files.append(f)
             except Exception:
