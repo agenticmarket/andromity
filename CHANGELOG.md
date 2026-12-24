@@ -19,9 +19,10 @@ All notable changes to Andromity are tracked here. We follow semantic versioning
 - **OpenRouter's `~vendor/model-latest`, `openrouter/free` and `openrouter/auto` work.** Part of the name was cut off before the request was sent, so every request failed. Groq's `groq/compound` models and the GitHub Action had the same problem. A saved name that lost its `~` is repaired.
 - **DeepSeek's thinking models no longer refuse a chat after a tool call.** DeepSeek wants the reasoning of earlier answers sent back; Andromity now does that, for DeepSeek only.
 - **Failed requests say what went wrong and what to do next.** "Turn Interrupted" covered many causes. There are now separate messages for a provider's privacy settings that exclude a model, a model that can't use tools, a region that isn't served, a request the provider rejected, an answer that was cut off, a connection lost in the middle of an answer, and a retired model. A request without a saved key says so, instead of saying the key was rejected, and an error passed on by OpenRouter shows the words of the model's host.
+- **Searching one file finds its matches with every search tool**, and results show file names with accents, spaces or colons as they are.
 
 ### Security
-- **Search and file listing stay inside the project.** Links in a repository, including Windows junctions, are followed only when they lead to a regular file inside the project, whichever search tool is used. `list_dir` marks a link that leaves the project as not followed.
+- **Search and file listing stay inside the project.** Links in a repository, including Windows junctions, are followed only when they lead to a regular file inside the project, whichever search tool is used. `list_dir` marks a link that leaves the project as not followed. Sensitive files are kept out of the results whatever their folder is called.
 
 ## [0.2.28] — 2026-11-27
 
