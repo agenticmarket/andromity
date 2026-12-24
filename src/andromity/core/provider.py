@@ -1,4 +1,3 @@
-import ast
 import asyncio
 import contextvars
 import errno
@@ -76,6 +75,42 @@ def _record_unprocessable_rejections() -> None:
 
     recording._records_rejections = True
     openai_llm.drop_params_from_unprocessable_entity_error = recording
+
+
+def _stream_error(error: Any) -> Dict[str, Any]:
+    """An OpenRouter stream error in the shape LiteLLM can read: a numeric code, the words to show, nothing else."""
+    error = error if isinstance(error, dict) else {"message": error if isinstance(error, str) else ""}
+    code = _as_status(error.get("code"))
+    if code is None:
+        limited = "rate_limit" in f"{error.get('code')} {error.get('type')}".lower()
+        code = 429 if limited else 502
+    return {"message": _upstream_message(error) or _said(error) or _UNREADABLE_REPLY, "code": code, "metadata": {}}
+
+
+def _read_openrouter_stream_errors() -> None:
+    """LiteLLM needs a numeric code and every usual field in an event, and otherwise reports its own HTTP 400."""
+    try:
+        from litellm.llms.openrouter.chat.transformation import OpenRouterChatCompletionStreamingHandler as Handler
+        from litellm.llms.openrouter.common_utils import OpenRouterException
+    except Exception:
+        return
+    original = getattr(Handler, "chunk_parser", None)
+    if not callable(original) or getattr(original, "_reads_errors", False):
+        return
+
+    @functools.wraps(original)
+    def reading(self, chunk):
+        if isinstance(chunk, dict) and chunk.get("error"):
+            chunk = {**chunk, "error": _stream_error(chunk["error"])}
+        try:
+            return original(self, chunk)
+        except OpenRouterException as e:
+            if isinstance(chunk, dict) and chunk.get("error"):
+                raise
+            raise OpenRouterException(message=_UNREADABLE_REPLY, status_code=502, headers={}) from e
+
+    reading._reads_errors = True
+    Handler.chunk_parser = reading
 
 
 def _rejection_error(seen: List[BaseException]) -> ProviderRejectedError:
@@ -454,6 +489,7 @@ async def stream_completion(
     litellm.drop_params = True
     litellm.suppress_debug_info = True
     _record_unprocessable_rejections()
+    _read_openrouter_stream_errors()
     has_images = any(
         isinstance(m.get("content"), list) and any(
             isinstance(p, dict) and p.get("type") in ("image_url", "image")
@@ -793,9 +829,6 @@ def _error_events(e: Exception, provider_name: str, model: str, has_images: bool
 def _error_message(e: Exception, streaming: bool, secrets: Iterable[Optional[str]]) -> str:
     """The provider's words for a failure, never a client library's own error about reading them."""
     chain = _exception_chain(e)
-    event = _unexpected_event(chain)
-    if event is not None:
-        return redact_credentials(" ".join(_said(event).split())[:160], secrets) or _UNREADABLE_REPLY
     if streaming and _http_status(chain) is None and not _chain_body(chain) and any(isinstance(exc, ValueError) for exc in chain):
         return _UNREADABLE_REPLY
     return _without_client_notes(short_error_detail(e, secrets=secrets))
@@ -1042,8 +1075,10 @@ _REGION_PHRASES = (
 )
 _DOWN_PHRASES = ("degraded function",)
 _UNREADABLE_REPLY = "The provider's reply ended with an incomplete or unreadable event."
-_UNEXPECTED_EVENT = "Got unexpected response from OpenRouter: "
-_TAG = re.compile(r"</?[a-z][a-z0-9]{0,20}(?:\s[^<>]{0,500})?/?>", re.IGNORECASE)
+_MARKUP = re.compile(
+    r"</?(?:!doctype|html|head|body|title|meta|link|style|script|div|span|p|br|hr|h[1-6]|center|pre|code|a|b|i|img|table|tr|td|ul|ol|li)"
+    r"(?:\s[^<>]{0,500})?/?>", re.IGNORECASE)
+_CLIENT_ADVICE = re.compile(r"Handle with `litellm\.\w{1,60}`\.?")
 _STALL_PHRASES = ("stalled", "watchdog", "first token", "timed out")
 _SIGN_IN_PHRASES = ("sign in", "sign-in", "signin", "log in", "login", "authentication token", "expired")
 _GATEWAY_CONTEXT_CODES = ("prompt_too_large", "payload_too_large", "context_length_exceeded")
@@ -1177,25 +1212,10 @@ def _as_status(value: Any) -> Optional[int]:
     return value if 100 <= value <= 599 else None
 
 
-def _unexpected_event(chain: List[BaseException]) -> Optional[Dict[str, Any]]:
-    """The error in a stream event LiteLLM could not read, which it reports as its own HTTP 400."""
-    for exc in chain:
-        for text in (getattr(exc, "message", None), str(exc)):
-            if not isinstance(text, str) or _UNEXPECTED_EVENT not in text[:_MESSAGE_LIMIT]:
-                continue
-            try:
-                event = ast.literal_eval(text[text.index(_UNEXPECTED_EVENT) + len(_UNEXPECTED_EVENT):][:_MESSAGE_LIMIT].strip())
-            except (ValueError, SyntaxError, MemoryError, RecursionError):
-                continue
-            error = event.get("error") if isinstance(event, dict) else None
-            return error if isinstance(error, dict) else {}
-    return {} if any(_UNEXPECTED_EVENT in str(exc)[:_MESSAGE_LIMIT] for exc in chain) else None
-
-
 def _without_client_notes(text: str) -> str:
-    """The provider's words without the metadata and user id LiteLLM adds behind them."""
-    at = text.rfind("Metadata:")
-    return text[:at].rstrip(" ,") if at > 0 and "User ID:" in text[at:] else text
+    """The provider's words without the metadata, user id and advice LiteLLM adds behind them."""
+    at = text.rfind(", Metadata:")
+    return _CLIENT_ADVICE.sub("", text[:at] if at > 0 and "User ID:" in text[at:] else text).strip()
 
 
 def _http_status(chain: List[BaseException]) -> Optional[int]:
@@ -1204,8 +1224,6 @@ def _http_status(chain: List[BaseException]) -> Optional[int]:
     LiteLLM reports connection failures and its own internal errors as 500, and client read timeouts
     as 408, so those two count only when the reply itself is in the chain.
     """
-    if _unexpected_event(chain) is not None:
-        return None
     for exc in chain:
         bases = {cls.__name__ for cls in type(exc).__mro__}
         from_litellm = (type(exc).__module__ or "").startswith("litellm")
@@ -1261,9 +1279,13 @@ def _chain_body(chain: List[BaseException]) -> Dict[str, Any]:
     """The parsed error body an HTTP client kept on the exception, which LiteLLM's message leaves out."""
     for exc in chain:
         body = getattr(exc, "body", None)
+        inner = body.get("error") if isinstance(body, dict) else body
+        if isinstance(inner, dict):
+            return inner
+        if isinstance(inner, str) and inner.strip() and not _HTML_PAGE.search(inner):
+            return {"message": inner.strip()}
         if isinstance(body, dict) and body:
-            inner = body.get("error")
-            return inner if isinstance(inner, dict) else body
+            return body
     return {}
 
 
@@ -1271,9 +1293,6 @@ def _error_facts(e: BaseException) -> Dict[str, Any]:
     chain = _exception_chain(e)
     text = (str(e) or type(e).__name__)[:_MESSAGE_LIMIT]
     text_body = _json_error_in_text(text)
-    event = _unexpected_event(chain)
-    if event is not None:
-        text, text_body = _said(event) or _UNREADABLE_REPLY, event
     return {
         "chain": chain,
         "text": text,
@@ -1469,12 +1488,15 @@ def _upstream_message(body: Dict[str, Any]) -> str:
     else:
         return ""
     said = _bounded(said)
-    return "" if _TAG.search(said) else redact_credentials(" ".join(said.split()))
+    return "" if _MARKUP.search(said) else redact_credentials(" ".join(said.split()))
 
 
-def _no_saved_key(provider: str) -> bool:
-    from andromity.core.connections import KEYLESS_PRESETS
-    if not provider or provider in KEYLESS_PRESETS or _is_local_provider(provider):
+def _no_saved_key(provider: str, status: Optional[int]) -> bool:
+    """Whether a refusal comes from having no key. A custom endpoint may need none, so there only a 401 says so."""
+    from andromity.core.connections import KEYLESS_PRESETS, PRESETS
+    if status not in (401, 403) or not provider or provider in KEYLESS_PRESETS or _is_local_provider(provider):
+        return False
+    if status == 403 and provider not in PRESETS:
         return False
     try:
         return not config.get_api_key(provider)
@@ -1530,7 +1552,7 @@ def classify_error_info(
         body_message = body["detail"]
     host_message = "" if gateway else _upstream_message(body)
     # The provider's own sentence, without fields that can echo the request.
-    reason = f"{body_message}\n{host_message}".strip().lower() or low
+    reason = (f"{body_message}\n{host_message}".strip().lower() or low).replace("`", "")
     refused = status is None or status in (400, 403, 404, 405, 409, 410, 422, 451)
 
     def refuses_for(phrases: Tuple[str, ...]) -> bool:
@@ -1608,7 +1630,8 @@ def classify_error_info(
         elif streaming and no_status:
             # Words inside a stream can be a provider's, so they decide nothing.
             is_auth = is_rate = is_context = is_not_found = is_outage = is_vision = False
-            timed_out = timed_out and bool(names & _TIMEOUT_ERRORS)
+            network = _is_network_failure(chain)
+            timed_out = not network and bool(names & (_TRANSPORT_TIMEOUTS | {"ProviderStalledError"}))
         elif not network:
             if server_error:
                 gateway_card = "trouble"
@@ -1820,6 +1843,14 @@ def classify_error_info(
             desc_html = f"Could not connect to <strong>{name_html}</strong>{html.escape(where)}. Start the local model server, then retry."
             actions_tui = [f"Start {name}, then type /retry", _TUI_SWITCH]
         actions_html = _actions_html(_RETRY, _SWITCH)
+    elif network and local:
+        err_type = "stream_interrupted"
+        badge = "CUT OFF"
+        title = f"{_sentence(name)} stopped in the middle of its answer"
+        desc_text = f"The connection to {name} ended early. Check that it is still running and has enough memory, then retry."
+        desc_html = html.escape(desc_text)
+        actions_html = _actions_html(_RETRY, _SWITCH)
+        actions_tui = [_TUI_RETRY, _TUI_SWITCH]
     elif network:
         err_type = "network_error"
         badge = "CONNECTION"
@@ -1839,7 +1870,7 @@ def classify_error_info(
     elif is_auth:
         err_type = "auth_error"
         badge = "AUTHENTICATION"
-        if mentions(_MISSING_KEY_PHRASES) or (status in (401, 403) and _no_saved_key(provider_id)):
+        if mentions(_MISSING_KEY_PHRASES) or _no_saved_key(provider_id, status):
             title = f"No API key for {name}"
             desc_text = f"Add your API key for {name} under API keys in Settings."
         elif status == 403 or "PermissionDeniedError" in names:
