@@ -10316,6 +10316,11 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
           globalDiffStats = {};
           activeBgProcesses.clear();
           updateBgProcessStripUI();
+          if (!currentSessionId && msg.sessionId && promptInput && promptInput.value.trim()) {
+            // Typed before any chat was open: it belongs to the first one shown.
+            const firstShown = sessionsState[msg.sessionId] = sessionsState[msg.sessionId] || {};
+            if (!firstShown.draftInput) firstShown.draftInput = promptInput.value;
+          }
           if (msg.sessionId) {
             currentSessionId = msg.sessionId;
             noteSessionShown(currentSessionId);
@@ -12075,7 +12080,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
           const offeredState = sessionsState[offeredTo] = sessionsState[offeredTo] || {};
           const shownNow = offeredTo === currentSessionId;
           const draftText = String((shownNow ? promptInput.value : offeredState.draftInput) || '').replace(/\\s+$/, '');
-          offeredState.draftInput = draftText ? draftText + '\\n\\n' + msg.prompt : msg.prompt;
+          offeredState.draftInput = draftText.includes(msg.prompt) ? draftText : draftText ? draftText + '\\n\\n' + msg.prompt : msg.prompt;
           if (!shownNow) break;
           promptInput.value = offeredState.draftInput;
           promptInput.style.height = 'auto';

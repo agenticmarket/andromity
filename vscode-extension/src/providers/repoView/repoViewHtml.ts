@@ -7,7 +7,7 @@ const ICONS: Record<string, string> = {
   "git-merge": "eafe", "comment": "ea6b", "comment-discussion": "eac7", "close": "ea76", "error": "ea87", "pass-filled": "ebb3",
   "refresh": "eb37", "search": "ea6d", "link-external": "eb14", "sparkle": "ec10", "account": "eb99", "shield": "eb53", "clock": "ea82",
   "git-branch": "ec6f", "chevron-down": "eab4", "repo": "ea62", "warning": "ea6c", "lock": "ea75", "copy": "ebcc", "ellipsis": "ea7c",
-  "circle-slash": "eabd", "organization": "ea7e", "debug-disconnect": "ead0",
+  "circle-slash": "eabd", "organization": "ea7e", "debug-disconnect": "ead0", "wrench": "eb65",
 };
 
 function iconCss(): string {

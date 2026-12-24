@@ -476,12 +476,12 @@ export function repoViewClient(vscode: RepoVsCodeApi): void {
           onclick: () => send({ type: "fix", number: d.number, threads: fixable.map((t: any) => t.id) }) }, icon("wrench"), "Fix all " + fixable.length + " with Andromity")));
       }
       show.forEach((t: any) => {
-        const level = t.id && state.severities ? state.severities[t.id] : null;
+        const level = t.id && state.severities && Object.prototype.hasOwnProperty.call(state.severities, t.id) ? state.severities[t.id] : null;
         const place = t.path + (t.line ? ":" + t.line : "");
         pane.appendChild(h("div", { class: "thread" }, h("div", { class: "th" }, icon("comment"), " ", h("code", { text: place }), " ",
           level ? h("span", { class: "tag", text: level }) : null,
           h("span", { class: "muted", text: t.resolved ? "resolved" : t.outdated ? "outdated" : "open" }),
-          here && t.id && !t.resolved ? h("button", { class: "link fix", type: "button", id: "fix-" + t.id, "aria-label": "Fix the finding on " + place + " with Andromity", title: "Puts a prompt in the chat box. Nothing runs until you send it.",
+          here && t.id && !t.resolved ? h("button", { class: "link fix", type: "button", id: "fix-thread-" + t.id, "aria-label": "Fix with Andromity: " + place, title: "Puts a prompt in the chat box. Nothing runs until you send it.",
             onclick: () => send({ type: "fix", number: d.number, threads: [t.id] }) }, "Fix with Andromity") : null), t.comments.map(commentEl)));
       });
       if (hidden && !(window as any).__showHiddenThreads) {

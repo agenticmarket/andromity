@@ -178,6 +178,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
    *  fires more than once per window load. Cleared on explicit session switch. */
   private _freshSessionId: string | undefined;
   private _creatingSession: Promise<string | null> | null = null;
+  /** The chat a prompt was offered in. Start-up keeps it open instead of the last session. */
+  private _offeredSessionId: string | undefined;
 
   private _boundClient: RpcClient | null = null;
   private _rpcDisposables: Array<() => void> = [];
@@ -1504,7 +1506,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     await vscode.commands.executeCommand("andromity.chatView.focus");
     for (let i = 0; i < 20 && !this._view; i++) await new Promise((resolve) => setTimeout(resolve, 100));
     await this._whenWebviewReady();
-    const sessionId = this._view && this._rpcClient ? await this._blankSession(taskName) : null;
+    const sessionId = this._view && this._webviewReady && this._rpcClient ? await this._blankSession(taskName) : null;
     if (!sessionId) {
       vscode.window.showWarningMessage("Andromity is still starting. Try again in a moment.");
       return false;
@@ -1518,17 +1520,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     if (this._creatingSession) await this._creatingSession.catch(() => null);
     if (!this._rpcClient) return null;
     const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    if (this._currentSessionId && !this.isSessionRunning(this._currentSessionId) && !this._pendingExternal.has(this._currentSessionId)) {
-      const current = await this._rpcClient.call<any>("session.get", { session_id: this._currentSessionId, project_path: workspaceFolder }).catch(() => null);
-      if (current && Array.isArray(current.messages) && !current.messages.length && !current.external_review) return this._currentSessionId;
+    const open = this._currentSessionId;
+    if (open && !this._runningSessions.has(open) && !this._pendingExternal.has(open)) {
+      const current = await this._rpcClient.call<any>("session.get", { session_id: open, project_path: workspaceFolder }).catch(() => null);
+      if (open === this._currentSessionId && Array.isArray(current?.messages) && !current.messages.length && !current.external_review) {
+        this._offeredSessionId = open;
+        return open;
+      }
     }
-    const created = await this._rpcClient.call<SessionInfo>("session.create", { name, project_path: workspaceFolder }).catch(() => null);
-    if (!created?.id) return null;
-    this._sessionNames.set(created.id, created.name || name);
-    this.setCurrentSessionId(created.id);
-    void this.fetchAndPostSessions();
-    void vscode.commands.executeCommand("andromity.refreshSessions");
-    return created.id;
+    if (this._creatingSession) return this._creatingSession.catch(() => null);
+    this._creatingSession = (async () => {
+      const created = await this._rpcClient!.call<SessionInfo>("session.create", { name, project_path: workspaceFolder }).catch(() => null);
+      if (!created?.id) return null;
+      this._sessionNames.set(created.id, created.name || name);
+      this._offeredSessionId = created.id;
+      this.setCurrentSessionId(created.id);
+      void this.fetchAndPostSessions();
+      void vscode.commands.executeCommand("andromity.refreshSessions");
+      return created.id;
+    })();
+    try {
+      return await this._creatingSession;
+    } finally {
+      this._creatingSession = null;
+    }
   }
 
   /** Opens Changes Review on the latest turn with the Create pull request form. */
@@ -2497,7 +2512,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           .getConfiguration("andromity")
           .get<string>("startupSession", "last");
 
-        if (startupMode === "fresh") {
+        if (this._offeredSessionId && this._offeredSessionId === this._currentSessionId) {
+          this._persistLastActiveSession();
+        } else if (startupMode === "fresh") {
           // "fresh" mode: start on an empty conversation; previous sessions
           // remain accessible in the history drawer.
           // Reuse session if already created this reload cycle or if an empty session exists

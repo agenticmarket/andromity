@@ -21,7 +21,8 @@ const fetchImpl: FetchLike = (url, init) => fetch(url, init) as unknown as Promi
 type WatchedRepository = ApiRepository & { state: ApiRepository["state"] & { onDidChange?: vscode.Event<void> } };
 
 function watchedBranch(repo: ApiRepository): WatchedBranch | null {
-  const branch = repo.state.HEAD?.name;
+  const head = repo.state.HEAD;
+  const branch = head?.name;
   if (!branch) return null;
   const remotes = repo.state.remotes;
   const github = (name?: string) => {
@@ -30,13 +31,14 @@ function watchedBranch(repo: ApiRepository): WatchedBranch | null {
     return parsed?.kind === "github" ? { owner: parsed.owner, repo: parsed.repo } : null;
   };
   const origin = github("origin");
-  const pushedTo = github(repo.state.HEAD?.upstream?.remote) ?? origin;
+  // A new branch often tracks the branch it started from, which is not where it is pushed.
+  const pushedTo = (head.upstream?.name === branch ? github(head.upstream.remote) : null) ?? origin ?? github(remotes[0]?.name);
   const repos: RepoRef[] = [];
   for (const entry of [github("upstream"), origin, pushedTo, github(remotes[0]?.name)]) {
     if (entry && !repos.some((known) => known.owner === entry.owner && known.repo === entry.repo)) repos.push(entry);
   }
   if (!repos.length) return null;
-  return { root: repo.rootUri.fsPath, branch, commit: repo.state.HEAD?.commit ?? null, repos, localOwner: pushedTo?.owner ?? null };
+  return { root: repo.rootUri.fsPath, branch, commit: head.commit ?? null, repos, localOwner: pushedTo?.owner ?? null };
 }
 
 export interface ReviewNotificationDeps {
@@ -67,8 +69,8 @@ export function watchForReviews(context: vscode.ExtensionContext, deps: ReviewNo
     return git.api.repositories.map(watchedBranch).filter((entry): entry is WatchedBranch => !!entry);
   };
 
-  const fix = async (pull: ReviewedPull, review: Review): Promise<void> => {
-    const here = (await branches()).some((entry) => entry.branch === pull.headRef);
+  const fix = async (pull: ReviewedPull, review: Review, branch: WatchedBranch): Promise<void> => {
+    const here = (await branches()).some((entry) => entry.root === branch.root && entry.branch === branch.branch);
     if (!here) {
       void vscode.window.showInformationMessage(`Check out the branch of pull request #${pull.number} first, so the fixes go to the right place.`);
       return;
@@ -76,11 +78,11 @@ export function watchForReviews(context: vscode.ExtensionContext, deps: ReviewNo
     if (await deps.host.offerPrompt?.(fixPrompt(pull, pull.number, findingsOf(review)), `Fix review of #${pull.number}`)) recordFeatureUse("prv_fix_review");
   };
 
-  const notify = (pull: ReviewedPull, review: Review): void => {
+  const notify = (pull: ReviewedPull, review: Review, branch: WatchedBranch): void => {
     recordFeatureUse("prv_review_notice");
     const buttons = findingsOf(review).length ? [FIX, SHOW] : [SHOW];
     void vscode.window.showInformationMessage(`Review finished on pull request #${pull.number}: ${reviewSummary(review)}`, ...buttons).then((choice) => {
-      if (choice === FIX) return fix(pull, review);
+      if (choice === FIX) return fix(pull, review, branch);
       if (choice === SHOW) deps.show({ owner: pull.owner, repo: pull.repo, kind: "pr", number: pull.number });
       return undefined;
     }).then(undefined, () => undefined);
@@ -110,7 +112,7 @@ export function watchForReviews(context: vscode.ExtensionContext, deps: ReviewNo
 
   disposables.push(
     vscode.window.onDidChangeWindowState(() => watcher.focusChanged()),
-    vscode.authentication.onDidChangeSessions((event) => { if (event.provider.id === "github") watcher.changed(); }),
+    vscode.authentication.onDidChangeSessions((event) => { if (event.provider.id === "github") watcher.accountChanged(); }),
     vscode.workspace.onDidChangeConfiguration((event) => { if (event.affectsConfiguration(`andromity.${SETTING}`)) watcher.changed(); }),
   );
   watcher.start();
