@@ -55,7 +55,7 @@ export function watchForReviews(context: vscode.ExtensionContext, deps: ReviewNo
       void vscode.window.showInformationMessage(`Check out the branch of pull request #${pull.number} first, so the fixes go to the right place.`);
       return;
     }
-    if (await deps.host.offerPrompt?.(fixPrompt(pull, pull.number, findingsOf(review), review.unread), `Fix review of #${pull.number}`)) recordFeatureUse("prv_fix_review");
+    if (await deps.host.offerPrompt?.(fixPrompt(pull, pull.number, findingsOf(review), review.unread), `Fix review of #${pull.number}`, branch.root)) recordFeatureUse("prv_fix_review");
   };
 
   const notify = (pull: ReviewedPull, review: Review, branch: WatchedBranch): void => {

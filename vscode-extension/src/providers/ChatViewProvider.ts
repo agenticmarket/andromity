@@ -1475,7 +1475,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         void this.fetchAndPostSessions();
         await this.sendPromptFromExternal(prompt, undefined, { taskName, targetSessionId: created.id, forkSessionIfBusy: false });
       },
-      offerPrompt: (prompt, taskName) => this._offerPrompt(prompt, taskName),
+      offerPrompt: (prompt, taskName, root) => this._offerPrompt(prompt, taskName, root),
       reviewIn: async (sessionId) => {
         const sid = sessionId || this._currentSessionId;
         if (!sid) return null;
@@ -1503,7 +1503,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   }
 
   /** Puts a prompt in the box of a blank chat. The user reads it, changes it and sends it, or doesn't. */
-  private async _offerPrompt(prompt: string, taskName: string): Promise<boolean> {
+  private async _offerPrompt(prompt: string, taskName: string, root?: string | null): Promise<boolean> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    const holds = (outer: string, inner: string) => {
+      const relative = path.relative(outer, inner);
+      return relative === "" || (relative.split(/[\\/]/)[0] !== ".." && !path.isAbsolute(relative));
+    };
+    if (root && folder && !holds(folder.uri.fsPath, root) && !holds(root, folder.uri.fsPath)) {
+      vscode.window.showInformationMessage(`Chats work in this window's first folder, ${path.basename(folder.uri.fsPath)}. Open ${path.basename(root)} in its own window to fix this review there.`);
+      return false;
+    }
     const opening = this._openForOffer(taskName);
     this._openingOffer = opening;
     let sessionId: string | null;

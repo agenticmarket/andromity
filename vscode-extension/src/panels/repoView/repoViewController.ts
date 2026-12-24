@@ -702,7 +702,7 @@ export class RepoViewController {
       if (this.branch?.number !== detail.number || this.branch.name !== repo.branch) {
         return this.deps.notify(`Check out the branch of pull request #${detail.number} first, so the fixes go to the right place.`);
       }
-      if (await this.deps.host.offerPrompt(fixPrompt(repo, detail.number, findings), `Fix review of #${detail.number}`)) this.deps.track("prv_fix");
+      if (await this.deps.host.offerPrompt(fixPrompt(repo, detail.number, findings), `Fix review of #${detail.number}`, repo.root)) this.deps.track("prv_fix");
     } finally {
       this.busy.delete("fix");
     }

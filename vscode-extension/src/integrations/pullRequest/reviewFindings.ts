@@ -61,7 +61,8 @@ const HIDDEN_SPANS: [string | RegExp, string][] = [["<!--", "-->"], ["<?", "?>"]
 /** Quotes and lists nested in one line beyond what anyone writes only cost the parser time. A private character
  *  behind the first few markers makes it read the rest of that line as text. */
 const NESTED_MARKER = String.raw`[ \t]{0,8}(?:>|(?:[*+-]|\d{1,9}[.)])(?=[ \t]))`;
-const DEEP_LINE = new RegExp(`^((?:${NESTED_MARKER}){6})(?=${NESTED_MARKER})`, "gm");
+const DIVIDER = String.raw`(?:${NESTED_MARKER}){0,5}[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$`;
+const DEEP_LINE = new RegExp(`^(?!${DIVIDER})((?:${NESTED_MARKER}){6})(?=${NESTED_MARKER})`, "gm");
 const NESTING_STOP = "\ue000";
 const UNREADABLE = "[This comment couldn't be read here. Open it on GitHub.]";
 /** As much of one comment as is read. */
@@ -236,7 +237,7 @@ function visibleBlocks(tokens: Token[], open: boolean, between = "\n\n"): string
 export function readable(value: string): string {
   const rows = cut(value, READ_LIMIT).split(/\r\n?|\n/);
   const open = value.length >= READ_LIMIT || rows.length > READ_LINES;
-  const text = rows.slice(0, READ_LINES).join("\n").replace(EMOJI_MARKS, "").replaceAll(NESTING_STOP, "").replace(DEEP_LINE, `$1${NESTING_STOP}`);
+  const text = rows.slice(0, READ_LINES).join("\n").replace(EMOJI_MARKS, "").replaceAll(NESTING_STOP, "").replace(DEEP_LINE, `$2${NESTING_STOP}`);
   let shown: string;
   try {
     // Only the blocks: the parser's reading of the text inside them takes too long on hostile input.
@@ -259,7 +260,7 @@ export function severityOf(body: string): Severity | null {
 /** The open pull requests of one branch with their latest reviews, in one request. */
 export const BRANCH_REVIEWS_QUERY = `query($owner: String!, $repo: String!, $head: String!) {
   repository(owner: $owner, name: $repo) {
-    pullRequests(headRefName: $head, states: OPEN, first: ${MAX_PULLS}) { nodes {
+    pullRequests(headRefName: $head, states: OPEN, first: ${MAX_PULLS}, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes {
       number headRefName isCrossRepository headRepositoryOwner { login }
       reviews(last: ${MAX_REVIEWS}) { nodes {
         id state submittedAt body viewerDidAuthor author { login }

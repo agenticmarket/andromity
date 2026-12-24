@@ -460,12 +460,12 @@ const PR_FIELDS = `
 /** Open pull requests from one branch, read directly: unlike search, it shows a pull request the moment it exists. */
 export const BRANCH_QUERY = `query($owner: String!, $repo: String!, $head: String!) {
   repository(owner: $owner, name: $repo) {
-    pullRequests(headRefName: $head, states: OPEN, first: 5) { nodes { __typename ${PR_FIELDS} } }
+    pullRequests(headRefName: $head, states: OPEN, first: 10, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { __typename ${PR_FIELDS} } }
   }
 }`;
 
 export function readBranchPulls(data: Record<string, unknown>, repo: RepoRef): ListItem[] {
-  return list(obj(obj(data.repository)?.pullRequests), 5).map((node) => readItem(node, repo)).filter((item): item is ListItem => !!item && item.kind === "pr");
+  return list(obj(obj(data.repository)?.pullRequests), 10).map((node) => readItem(node, repo)).filter((item): item is ListItem => !!item && item.kind === "pr");
 }
 
 const ITEM_FIELDS = `
