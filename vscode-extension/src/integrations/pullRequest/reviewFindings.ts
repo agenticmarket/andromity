@@ -58,10 +58,15 @@ const TAG_ATTRIBUTE = /\s{1,200}[A-Za-z_:@][\w.:@-]{0,100}(?:\s{0,20}=\s{0,20}(?
 const TAG_END = /\s{0,200}\/?>/y;
 /** What GitHub leaves out besides tags, by how it starts and ends. */
 const HIDDEN_SPANS: [string | RegExp, string][] = [["<!--", "-->"], ["<?", "?>"], ["<![CDATA[", "]]>"], [/<![A-Za-z]/y, ">"]];
-/** More nested quotes and lists in one line than anyone writes; the parser would only waste time on them. */
-const DEEP_NESTING = /^(?:[ \t]{0,8}(?:[>*+-]|\d{1,9}[.)])){25}/m;
+/** Quotes and lists nested in one line beyond what anyone writes only cost the parser time. A private character
+ *  behind the first few markers makes it read the rest of that line as text. */
+const NESTED_MARKER = String.raw`[ \t]{0,8}(?:>|(?:[*+-]|\d{1,9}[.)])(?=[ \t]))`;
+const DEEP_LINE = new RegExp(`^((?:${NESTED_MARKER}){6})(?=${NESTED_MARKER})`, "gm");
+const NESTING_STOP = "\ue000";
+const UNREADABLE = "[This comment couldn't be read here. Open it on GitHub.]";
 /** As much of one comment as is read. */
 const READ_LIMIT = 20_000;
+const READ_LINES = 1500;
 const BADGE_WORDS = /^[\p{L}\p{N}][\p{L}\p{N} .-]{0,29}$/u;
 const SEVERITY_WORD = "(High|Medium|Low)";
 const SEVERITY_LEAD = new RegExp(`^[^\\p{L}\\p{N}|]*${SEVERITY_WORD}(?:\\s+(?:severity|priority|risk|impact))?[*_\`\\]\\)]*\\s*(?:$|[·•|:]|[-–—]\\s)`, "iu");
@@ -229,14 +234,15 @@ function visibleBlocks(tokens: Token[], open: boolean, between = "\n\n"): string
 /** Comment text as its readers on GitHub see it: no HTML comments, tags, link titles or link definitions,
  *  which are hidden there. Code stays as written. */
 export function readable(value: string): string {
-  const open = value.length >= READ_LIMIT;
-  const text = cut(value, READ_LIMIT).replace(/\r\n?/g, "\n").replace(EMOJI_MARKS, "");
+  const rows = cut(value, READ_LIMIT).split(/\r\n?|\n/);
+  const open = value.length >= READ_LIMIT || rows.length > READ_LINES;
+  const text = rows.slice(0, READ_LINES).join("\n").replace(EMOJI_MARKS, "").replaceAll(NESTING_STOP, "").replace(DEEP_LINE, `$1${NESTING_STOP}`);
   let shown: string;
   try {
     // Only the blocks: the parser's reading of the text inside them takes too long on hostile input.
-    shown = DEEP_NESTING.test(text) ? visibleText(text, true, open) : visibleBlocks(new Lexer({ gfm: true }).blockTokens(text, []), open);
+    shown = visibleBlocks(new Lexer({ gfm: true }).blockTokens(text, []), open).replaceAll(NESTING_STOP, "");
   } catch {
-    shown = visibleText(text, true, open);
+    return UNREADABLE;
   }
   return defused(shown.split("\n").map((row) => row.trimEnd()).join("\n").replace(/^\n+/, "").trimEnd());
 }
