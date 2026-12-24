@@ -30,7 +30,7 @@ Every event includes the random ID, the client (`vscode`, `tui`, `cli` or `serve
 
 Session duration is the time from the session's first request to its latest one, counted from when the session was last opened.
 
-Model and provider names are the identifiers you configured (for example `anthropic` and `claude-sonnet-4-6`). If a model is configured as the path of a model file (for example a `.gguf` or `.safetensors` file), only the file's name without its folder or extension is sent; any other path is sent as `local-path` and a URL as `url`. A provider name that looks like a path, URL or hostname is sent as `unknown`. Values are length-limited and stripped to safe characters before sending, and anything that looks like an API key is removed.
+Model and provider names are the identifiers you configured (for example `anthropic` and `claude-sonnet-4-6`). If a model is configured as the path of a model file (for example a `.gguf` or `.safetensors` file), only the file's name without its folder or extension is sent; any other path is sent as `local-path` and a URL as `url`. OpenRouter's `~vendor/model-latest` names are model names, not paths, and are sent without the `~`. A provider name that looks like a path, URL or hostname is sent as `unknown`. Values are length-limited and stripped to safe characters before sending, and anything that looks like an API key is removed.
 
 Events that can't be sent right away wait in `.telemetry_outbox.json` in the config folder, for up to 7 days and at most 100 events, and are retried later. Events the worker refuses are dropped rather than retried.
 
@@ -57,7 +57,7 @@ Events that can't be sent right away wait in `.telemetry_outbox.json` in the con
 
 ### Pull Requests and Issues view
 
-**Pull Requests and Issues** sends `feature_use` names starting with `prv_`: `prv_opened`, `prv_tab_issues`, `prv_filter_foryou`, `prv_filter_all`, `prv_filter_assigned`, `prv_sort`, `prv_load_more`, `prv_open_item`, `prv_files`, `prv_open_github`, `prv_review`, `prv_ask`, `prv_tip_shown` and `prv_tip_opened` (the one-time tip that points at the view), and on failure `prv_fail_` followed by one of `signedout`, `notfound`, `sso`, `oauth`, `ratelimit`, `offline`, `error`, `nogit`, `norepo`, `noremote`, `otherhost`, `airgap`, `review` or `ask`. None carries a repository, number, title, author, question or error text.
+**Pull Requests and Issues** sends `feature_use` names starting with `prv_`: `prv_opened`, `prv_tab_issues`, `prv_filter_foryou`, `prv_filter_all`, `prv_filter_assigned`, `prv_sort`, `prv_load_more`, `prv_open_item`, `prv_files`, `prv_open_github`, `prv_review`, `prv_ask`, `prv_tip_shown` and `prv_tip_opened` (the one-time tip that points at the view), `prv_fix` (a review finding was put in the chat box), `prv_auto_reviews` (the andromity.com link was opened), `prv_review_notice` and `prv_fix_review` (the notification about a new review was shown, or its Fix button was used), and on failure `prv_fail_` followed by one of `signedout`, `notfound`, `sso`, `oauth`, `ratelimit`, `offline`, `error`, `nogit`, `norepo`, `noremote`, `otherhost`, `airgap`, `review` or `ask`. None carries a repository, number, title, author, question or error text.
 
 ### Repository prompt
 

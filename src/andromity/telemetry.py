@@ -256,6 +256,7 @@ _SECRETS_IN_TEXT = re.compile(
     + r"|(?i:bearer)\s+[A-Za-z0-9._~+/=\-]{8,}"
     + r"|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"
 )
+_OPENROUTER_LATEST = re.compile(r"~[a-z0-9-]{1,32}/[a-z0-9.-]{1,48}-latest(?::[a-z]{1,12})?")
 _MODEL_FILE = re.compile(r"\.(?:gguf|ggml|bin|safetensors|pt|pth|onnx|llamafile|mlmodel)\Z", re.IGNORECASE)
 _URL = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 _USER_INFO = re.compile(r"[^\s/@]*:[^\s/@]*@")
@@ -307,10 +308,13 @@ def _looks_like_key(text: str) -> bool:
                for token in re.split(r"[^A-Za-z0-9]+", text))
 
 
-def _model_name(value: object) -> str:
+def _model_name(value: object, provider: object = "") -> str:
     """A model identifier. A model file path is reduced to the file's name without its extension;
-    any other path is sent as `local-path` and a URL as `url`."""
+    any other path is sent as `local-path` and a URL as `url`. OpenRouter's `~vendor/name-latest`
+    is an identifier, not a path."""
     text = str(value or "").strip()
+    if provider == "openrouter" and _OPENROUTER_LATEST.fullmatch(text):
+        text = text[1:]
     if len(text) > _NAME_MAX_INPUT:
         return "unknown"
     if re.search(r"\barn:", text, re.IGNORECASE):
@@ -662,7 +666,7 @@ def send_task_event(event: str, session_id: str, run_id: str, *, outcome: Option
     if not isinstance(run_id, str) or not _TOKEN_ID.fullmatch(run_id):
         return
     payload = {**_base(event, _session_id(session_id)), "run_id": run_id,
-               "provider": _provider_name(provider), "model": _model_name(model),
+               "provider": _provider_name(provider), "model": _model_name(model, provider),
                "outcome": outcome if event == "task_finished" else None,
                "active_seconds": _bounded_seconds(active_seconds),
                "first_response_ms": None if first_response_ms is None else _bounded_int(first_response_ms, 86_400_000)}
@@ -695,7 +699,7 @@ def send_session_start(
     payload = {
         **_base("session_start", sid),
         "provider":         prov,
-        "model":            _model_name(model),
+        "model":            _model_name(model, provider),
         "provider_type":    _provider_type(prov),
         "reasoning_effort": effort,
         "mcp_tools_count":  _bounded_int(mcp_tools_count, 999),
@@ -765,7 +769,7 @@ def send_session_end(
     payload = {
         **_base("session_end", _session_id(session_id)),
         "provider":         prov,
-        "model":            _model_name(model),
+        "model":            _model_name(model, provider),
         "provider_type":    _provider_type(prov),
         "turn_count":       _bounded_int(turn_count, 9999),
         "had_error":        1 if had_error else 0,

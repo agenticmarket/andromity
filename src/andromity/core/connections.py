@@ -122,6 +122,8 @@ _DEFAULT_BASE_URLS = {
 }
 # Model IDs of these providers are their own names, even when one starts with the adapter's prefix (openai/gpt-oss-20b).
 _OWN_MODEL_NAMES = frozenset({"nvidia"})
+# Model IDs that begin with their provider's own name, which is also the adapter's prefix.
+_PREFIXED_MODEL_IDS = frozenset({"groq/compound", "groq/compound-mini"})
 
 
 def _effective_base_url(provider: str, saved: dict) -> str:
@@ -134,17 +136,33 @@ TITLE_MAX_TOKENS = 256
 TITLE_TIMEOUT_SECONDS = 20
 
 
+def _listed_ids(provider: str) -> set[str]:
+    """Model ids in the connection's own list, as last fetched; empty when it was never fetched."""
+    from andromity.core.models import get_cached_live_models
+    return {m["id"] for m in get_cached_live_models(provider) if isinstance(m, dict) and isinstance(m.get("id"), str)}
+
+
+def _openrouter_id(provider: str, model: str) -> str:
+    """OpenRouter's `~vendor/name-latest` ids need their `~`; put it back on an id saved without one."""
+    if "/" not in model or model.startswith("~") or "-latest" not in model:
+        return model
+    listed = _listed_ids(provider)
+    return "~" + model if model not in listed and "~" + model in listed else model
+
+
 def provider_request(provider: str, model: str) -> dict[str, Any]:
     """Resolve a named connection without borrowing another connection's key."""
     saved = config.get_provider_config(provider) or {}
     kind = saved.get("type") or provider
     adapter = {"google": "gemini", "nvidia": "openai", "ollama": "ollama_chat",
                "andromity": "openai", "opencode": "openai"}.get(kind, kind)
-    model = (model or saved.get("model") or ("auto" if provider == "andromity" else "")).lstrip("~")
+    model = model or saved.get("model") or ("auto" if provider == "andromity" else "")
     if not model:
         raise ValueError("Choose a model for this connection.")
+    if adapter == "openrouter":
+        model = _openrouter_id(provider, model)
     prefix = adapter + "/"
-    routed = kind not in _OWN_MODEL_NAMES and (
+    routed = kind not in _OWN_MODEL_NAMES and model not in _PREFIXED_MODEL_IDS and (
         model.startswith(prefix) or (adapter == "ollama_chat" and model.startswith("ollama/")))
     routed_model = model if routed else prefix + model
     base_url = _effective_base_url(provider, saved)
@@ -160,6 +178,9 @@ def provider_request(provider: str, model: str) -> dict[str, Any]:
         # LiteLLM otherwise reads OPENAI_API_KEY even for an unrelated endpoint.
         key = "not-required"
     request: dict[str, Any] = {"model": routed_model}
+    if adapter == "openrouter":
+        # Keeps OpenRouter's own ids, such as openrouter/free, whole; LiteLLM otherwise sends only "free".
+        request["custom_llm_provider"] = adapter
     if key:
         request["api_key"] = key
     if base_url:
@@ -312,6 +333,11 @@ _FAILURE_MESSAGES = {
     "empty_response": "The provider returned no text. Check the model ID.",
     "no_key": "Add an API key for this provider first.",
     "no_model": "Choose a model for this connection.",
+    "tools_unsupported": "This model can't use tools, which Andromity needs to read and edit files. Choose another model.",
+    "data_policy": "Your account's privacy settings with this provider exclude the model. Change them there, or choose another model.",
+    "region_unsupported": "The provider doesn't serve this model in your region. Choose another model or provider.",
+    "request_rejected": "The provider rejected the request. Check the model ID, or choose another model.",
+    "stream_interrupted": "The provider stopped before completing the response. Retry in a moment.",
     "airgap": "Air-gap mode blocks this provider. Choose a local model or allow its host.",
 }
 

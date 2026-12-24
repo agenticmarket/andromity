@@ -2321,7 +2321,7 @@ class JsonRpcHandler:
 
         # Resolve model name: if provider fell back to a different provider, use default model
         if not model or (provider and provider.lower().strip() != provider_name):
-            model_name = config.get("default", "model") or "anthropic/claude-3.7-sonnet"
+            model_name = config.get("default", "model") or "~anthropic/claude-sonnet-latest"
         else:
             model_name = str(model)
 
@@ -2569,7 +2569,7 @@ class JsonRpcHandler:
         user = config.get_user() if hasattr(config, "get_user") else {}
         from andromity.core.profiles import PROFILES
         def_provider = config.get("default", "provider", "openrouter")
-        def_model = config.get("default", "model", "anthropic/claude-3.7-sonnet")
+        def_model = config.get("default", "model", "~anthropic/claude-sonnet-latest")
         from andromity.core.reasoning import discover_model_reasoning_capability
         model_cap = await asyncio.to_thread(discover_model_reasoning_capability, def_provider, def_model)
         return {
