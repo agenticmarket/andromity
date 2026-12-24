@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import AsyncGenerator, Dict, Any, Optional, Callable
 
 from andromity.core.provider import (
-    ERROR_KINDS, ERROR_SOURCES, sanitize_messages_for_api, stream_completion, wants_reasoning_history,
+    ERROR_KINDS, ERROR_SOURCES, own_reasoning, sanitize_messages_for_api, stream_completion,
+    wants_reasoning_history,
 )
 from andromity.core.call_ids import UniqueCallIds, used_call_ids
 from andromity.core.identity import approver_record, local_identity
@@ -373,8 +374,8 @@ class Agent:
         provider = self.provider or config.get("default", "provider", "")
         keep_reasoning = wants_reasoning_history(provider, self.model or config.get("default", "model", ""))
         for original, msg in zip(self.session.messages, msgs):
-            if keep_reasoning and original.get("role") == "assistant" and original.get("thinking"):
-                msg["reasoning_content"] = original["thinking"]
+            if keep_reasoning and (own := own_reasoning(original)):
+                msg["reasoning_content"] = own
             entry = self._message_images.get(id(original)) if send_images else None
             if entry and entry[0] is original:
                 msg["content"] = entry[1]

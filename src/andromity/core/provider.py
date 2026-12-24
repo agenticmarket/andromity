@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import contextvars
 import errno
@@ -410,6 +411,14 @@ def wants_reasoning_history(provider: str, model: str) -> bool:
     return kind == "deepseek" and (model or "").rsplit("/", 1)[-1].lower() != "deepseek-chat"
 
 
+def own_reasoning(message: Dict[str, Any]) -> str:
+    """The reasoning stored with an answer that DeepSeek itself gave; another model's is not DeepSeek's to read."""
+    source, _, model = str(message.get("model") or "").partition("/")
+    if message.get("role") != "assistant" or not model or not wants_reasoning_history(source, model):
+        return ""
+    return str(message.get("thinking") or "")
+
+
 def _reasoning_history(messages: List[Dict[str, Any]], needed: bool) -> List[Dict[str, Any]]:
     """Every assistant message with reasoning when the provider needs it, and none otherwise."""
     result = []
@@ -459,8 +468,14 @@ async def stream_completion(
         provider_name = config.get("default", "provider", "anthropic")
     if model is None:
         model = config.get("default", "model", "claude-sonnet-4-6")
-    from andromity.core.connections import provider_request
-    resolved = provider_request(provider_name, model)
+    from andromity.core.connections import listed_model_id, provider_request
+    model = listed_model_id(provider_name, model)
+    try:
+        resolved = provider_request(provider_name, model)
+    except ValueError as e:
+        for event in _error_events(e, provider_name, model or "", has_images):
+            yield event
+        return
     litellm_model = resolved["model"]
     base_url = resolved.get("api_base")
     _num_ctx = 0
@@ -585,7 +600,7 @@ async def stream_completion(
                     or text_counts and any(k in msg for k in (
                         "missing credentials", "please pass an `api_key`", "please pass an api_key",
                         "invalid api key", "invalid_api_key", "unauthorized", "forbidden",
-                        "no api key", "missing api key"
+                        "no api key", "missing api key", "missing gemini api key"
                     ))
                 )
                 is_bad_request = (
@@ -769,10 +784,21 @@ def _error_events(e: Exception, provider_name: str, model: str, has_images: bool
         text = _format_stall_text(provider_display_name(provider_name), model, e.timeout, reasoning_hidden)
     else:
         text = format_error_for_client(info)
-    message = None if _no_reply(e) else short_error_detail(e, secrets=secrets)
+    message = None if _no_reply(e) else _error_message(e, streaming, secrets)
     return [TextDelta(text=text), Done(usage=usage, outcome="error", error_type=info["type"], error_detail=info["detail"],
                                        error_message=message, error_status=_http_status(_exception_chain(e)),
                                        error_action=_clean_action(info.get("action")) or None)]
+
+
+def _error_message(e: Exception, streaming: bool, secrets: Iterable[Optional[str]]) -> str:
+    """The provider's words for a failure, never a client library's own error about reading them."""
+    chain = _exception_chain(e)
+    event = _unexpected_event(chain)
+    if event is not None:
+        return redact_credentials(" ".join(_said(event).split())[:160], secrets) or _UNREADABLE_REPLY
+    if streaming and _http_status(chain) is None and not _chain_body(chain) and any(isinstance(exc, ValueError) for exc in chain):
+        return _UNREADABLE_REPLY
+    return _without_client_notes(short_error_detail(e, secrets=secrets))
 
 
 def _no_reply(e: BaseException) -> bool:
@@ -974,6 +1000,7 @@ _AUTH_PHRASES = (
 )
 _MISSING_KEY_PHRASES = (
     "missing credentials", "please pass an `api_key`", "please pass an api_key", "no api key", "missing api key",
+    "missing gemini api key",
 )
 _CREDIT_PHRASES = (
     "insufficient_quota", "insufficient quota", "insufficient credit", "insufficient balance",
@@ -1001,22 +1028,22 @@ _RATE_CODES = frozenset({
 })
 _CREDIT_CODES = frozenset({"insufficient_quota", "insufficient_credits", "insufficient_balance", "payment_required"})
 _DATA_POLICY_PHRASES = ("data policy", "guardrail restrictions")
-_NO_TOOLS_PHRASES = (
-    "support tool use", "does not support tool", "doesn't support tool", "tools are not supported",
-    "tool use is not supported", "tool calling is not supported", "does not support function call",
-    "function calling is not enabled", "enable-auto-tool-choice",
+_NO_TOOLS = re.compile(
+    r"\bsupport tool use\b|\b(?:does not|doesn't|do not|don't) support (?:tools?\b(?! choice)|function[ -]?call)"
+    r"|\b(?:tools are|tool use is|tool calling is|function calling is) not (?:supported|enabled)\b|enable-auto-tool-choice"
 )
 _RETIRED_PHRASES = (
     "not a valid model", "model not exist", "model_not_exist", "unknown model", "decommissioned",
     "model is no longer", "model has been deprecated", "model was deprecated",
 )
 _REGION_PHRASES = (
-    "location is not supported", "region, or territory not supported", "unsupported_country_region_territory",
+    "user location is not supported", "your location is not supported", "region, or territory not supported", "unsupported_country_region_territory",
     "not available in your region", "not available in your country", "not available in your location",
 )
 _DOWN_PHRASES = ("degraded function",)
 _UNREADABLE_REPLY = "The provider's reply ended with an incomplete or unreadable event."
-_LITELLM_NOTES = re.compile(r",?\s*Metadata:[^\n]*?,\s*User ID:[^\n]*\Z")
+_UNEXPECTED_EVENT = "Got unexpected response from OpenRouter: "
+_TAG = re.compile(r"</?[a-z][a-z0-9]{0,20}(?:\s[^<>]{0,500})?/?>", re.IGNORECASE)
 _STALL_PHRASES = ("stalled", "watchdog", "first token", "timed out")
 _SIGN_IN_PHRASES = ("sign in", "sign-in", "signin", "log in", "login", "authentication token", "expired")
 _GATEWAY_CONTEXT_CODES = ("prompt_too_large", "payload_too_large", "context_length_exceeded")
@@ -1150,12 +1177,35 @@ def _as_status(value: Any) -> Optional[int]:
     return value if 100 <= value <= 599 else None
 
 
+def _unexpected_event(chain: List[BaseException]) -> Optional[Dict[str, Any]]:
+    """The error in a stream event LiteLLM could not read, which it reports as its own HTTP 400."""
+    for exc in chain:
+        for text in (getattr(exc, "message", None), str(exc)):
+            if not isinstance(text, str) or _UNEXPECTED_EVENT not in text[:_MESSAGE_LIMIT]:
+                continue
+            try:
+                event = ast.literal_eval(text[text.index(_UNEXPECTED_EVENT) + len(_UNEXPECTED_EVENT):][:_MESSAGE_LIMIT].strip())
+            except (ValueError, SyntaxError, MemoryError, RecursionError):
+                continue
+            error = event.get("error") if isinstance(event, dict) else None
+            return error if isinstance(error, dict) else {}
+    return {} if any(_UNEXPECTED_EVENT in str(exc)[:_MESSAGE_LIMIT] for exc in chain) else None
+
+
+def _without_client_notes(text: str) -> str:
+    """The provider's words without the metadata and user id LiteLLM adds behind them."""
+    at = text.rfind("Metadata:")
+    return text[:at].rstrip(" ,") if at > 0 and "User ID:" in text[at:] else text
+
+
 def _http_status(chain: List[BaseException]) -> Optional[int]:
     """The status of the provider's reply, or None when no reply arrived.
 
     LiteLLM reports connection failures and its own internal errors as 500, and client read timeouts
     as 408, so those two count only when the reply itself is in the chain.
     """
+    if _unexpected_event(chain) is not None:
+        return None
     for exc in chain:
         bases = {cls.__name__ for cls in type(exc).__mro__}
         from_litellm = (type(exc).__module__ or "").startswith("litellm")
@@ -1221,6 +1271,9 @@ def _error_facts(e: BaseException) -> Dict[str, Any]:
     chain = _exception_chain(e)
     text = (str(e) or type(e).__name__)[:_MESSAGE_LIMIT]
     text_body = _json_error_in_text(text)
+    event = _unexpected_event(chain)
+    if event is not None:
+        text, text_body = _said(event) or _UNREADABLE_REPLY, event
     return {
         "chain": chain,
         "text": text,
@@ -1401,22 +1454,30 @@ def _error_kind(status: Optional[int], network: bool, timed_out: bool) -> str:
 
 
 def _upstream_message(body: Dict[str, Any]) -> str:
-    """What the model's host said, which OpenRouter puts under metadata.raw next to "Provider returned error"."""
+    """What the model's host said, which OpenRouter puts under metadata.raw next to "Provider returned error".
+
+    Only a recognised error message or plain words count; markup, and JSON that may echo the request, do not.
+    """
     metadata = body.get("metadata")
     raw = metadata.get("raw") if isinstance(metadata, dict) else None
     if isinstance(raw, str):
         inner = _json_error_in_text(raw)
-        return _said(inner).strip() if inner else ("" if _HTML_PAGE.search(raw) else raw.strip())
-    if isinstance(raw, dict):
+        said = _said(inner) if inner else "" if raw.lstrip()[:1] in ("{", "[") else raw
+    elif isinstance(raw, dict):
         error = raw.get("error")
-        return _said(error if isinstance(error, dict) else raw).strip()
-    return ""
+        said = error if isinstance(error, str) else _said(error if isinstance(error, dict) else raw)
+    else:
+        return ""
+    said = _bounded(said)
+    return "" if _TAG.search(said) else redact_credentials(" ".join(said.split()))
 
 
 def _no_saved_key(provider: str) -> bool:
-    from andromity.core.connections import key_required
+    from andromity.core.connections import KEYLESS_PRESETS
+    if not provider or provider in KEYLESS_PRESETS or _is_local_provider(provider):
+        return False
     try:
-        return key_required(provider) and not config.get_api_key(provider)
+        return not config.get_api_key(provider)
     except Exception:
         return False
 
@@ -1464,7 +1525,18 @@ def classify_error_info(
     def mentions(phrases: Tuple[str, ...]) -> bool:
         return any(phrase in low for phrase in phrases)
 
-    is_vision = (
+    body_message = body.get("message") if isinstance(body.get("message"), str) else ""
+    if not body_message and isinstance(body.get("detail"), str):
+        body_message = body["detail"]
+    host_message = "" if gateway else _upstream_message(body)
+    # The provider's own sentence, without fields that can echo the request.
+    reason = f"{body_message}\n{host_message}".strip().lower() or low
+    refused = status is None or status in (400, 403, 404, 405, 409, 410, 422, 451)
+
+    def refuses_for(phrases: Tuple[str, ...]) -> bool:
+        return refused and not gateway and any(phrase in reason for phrase in phrases)
+
+    is_vision = status not in (401, 402, 429) and (
         has_images
         or any(k in low for k in ("image", "vision", "multimodal", "modality", "does not support image"))
     ) and (any(k in low for k in ("image", "vision", "multimodal", "modality", "support", "payload")) or has_code("400"))
@@ -1476,12 +1548,12 @@ def classify_error_info(
     no_status = status is None
     client_error = status is not None and 400 <= status <= 499
     body_codes = (_identifier(body.get("type")), _identifier(body.get("code")))
-    is_data_policy = not gateway and not server_error and mentions(_DATA_POLICY_PHRASES)
-    is_no_tools = not gateway and not server_error and mentions(_NO_TOOLS_PHRASES)
-    is_region = not gateway and not server_error and mentions(_REGION_PHRASES)
+    is_data_policy = refuses_for(_DATA_POLICY_PHRASES)
+    is_no_tools = refused and not gateway and _NO_TOOLS.search(reason) is not None
+    is_region = refuses_for(_REGION_PHRASES)
     is_not_found = not server_error and (
         status in (404, 410) or "NotFoundError" in names or mentions(_NOT_FOUND_PHRASES)
-        or (not gateway and mentions(_RETIRED_PHRASES))
+        or refuses_for(_RETIRED_PHRASES)
         or (no_status and has_code("404") and ("model" in low or "endpoint" in low))
     )
     is_auth = status in (401, 403) or (no_status and (
@@ -1497,14 +1569,10 @@ def classify_error_info(
     is_context = not server_error and (mentions(_CONTEXT_PHRASES) or "ContextWindowExceededError" in names)
     is_outage = (status is not None and 500 <= status <= 504) or ((status is None or server_error) and (
         _identifier(body.get("type")) in _OUTAGE_TYPES
-        or bool(names & {"ServiceUnavailableError", "BadGatewayError"}) or mentions(_OUTAGE_PHRASES))) or (
-        not gateway and mentions(_DOWN_PHRASES))
+        or bool(names & {"ServiceUnavailableError", "BadGatewayError"}) or mentions(_OUTAGE_PHRASES))) or refuses_for(_DOWN_PHRASES)
 
-    body_message = body.get("message") if isinstance(body.get("message"), str) else ""
-    if not body_message and isinstance(body.get("detail"), str):
-        body_message = body["detail"]
-    detail_text = _upstream_message(body) or body_message.strip() or _strip_exception_prefixes(clean_msg)
-    detail_text = _LITELLM_NOTES.sub("", detail_text).strip()
+    detail_text = host_message or body_message.strip() or _strip_exception_prefixes(clean_msg)
+    detail_text = _without_client_notes(detail_text).strip()
     if streaming and no_status and not body and any(isinstance(exc, ValueError) for exc in chain):
         detail_text = _UNREADABLE_REPLY
     if not detail_text:
@@ -1519,7 +1587,8 @@ def classify_error_info(
     g_type: Optional[str] = None
     g_message = ""
     g_wait: Optional[int] = None
-    is_airgap = isinstance(e, (AirgapFeatureOff, AirgapBlockedError)) or "air-gap mode" in low
+    is_airgap = any(isinstance(exc, (AirgapFeatureOff, AirgapBlockedError)) for exc in chain) or (
+        no_status and not body and "air-gap mode" in low)
 
     if gateway and not is_airgap:
         details = _gateway_details(e, facts)
@@ -1536,6 +1605,10 @@ def classify_error_info(
             is_rate = g_type in _RATE_CODES
             if g_type == "invalid_request_error" and g_code in _GATEWAY_CONTEXT_CODES:
                 is_context = True
+        elif streaming and no_status:
+            # Words inside a stream can be a provider's, so they decide nothing.
+            is_auth = is_rate = is_context = is_not_found = is_outage = is_vision = False
+            timed_out = timed_out and bool(names & _TIMEOUT_ERRORS)
         elif not network:
             if server_error:
                 gateway_card = "trouble"
@@ -1728,7 +1801,7 @@ def classify_error_info(
             "Retry prompt without image attachments",
             "Press Ctrl+L or type /model to switch to a vision model (e.g. Claude 3.7 Sonnet, GPT-4o)",
         ]
-    elif network and local:
+    elif network and local and not answered:
         err_type = "ollama_offline"
         badge = "OFFLINE"
         address = _server_address(provider_id)
@@ -1766,7 +1839,7 @@ def classify_error_info(
     elif is_auth:
         err_type = "auth_error"
         badge = "AUTHENTICATION"
-        if mentions(_MISSING_KEY_PHRASES) or (status == 401 and _no_saved_key(provider_id)):
+        if mentions(_MISSING_KEY_PHRASES) or (status in (401, 403) and _no_saved_key(provider_id)):
             title = f"No API key for {name}"
             desc_text = f"Add your API key for {name} under API keys in Settings."
         elif status == 403 or "PermissionDeniedError" in names:

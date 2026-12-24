@@ -3,8 +3,8 @@
 Sizes are estimates (about four characters per token, as elsewhere in Andromity)
 of exactly what the agent sends each request: the system prompt and its parts,
 the tool definitions for the active profile, and the conversation as
-``Agent._messages_for_api`` builds it. Thinking text is stored for display but
-never sent, so it is not counted. When the provider reported the size of the
+``Agent._messages_for_api`` builds it. Thinking text is stored for display and
+counts only for DeepSeek, which gets its own reasoning back. When the provider reported the size of the
 last request, that number is the "used" total; otherwise the estimate is.
 """
 
@@ -80,11 +80,13 @@ def context_breakdown(
     tool_definitions = _tokens(json.dumps(tools)) if tools else 0
 
     summary = user = assistant = tool_calls = tool_results = 0
+    from andromity.core.provider import own_reasoning, wants_reasoning_history
+    sends_reasoning = bool(provider) and wants_reasoning_history(provider, model or "")
     for m in messages:
         if not isinstance(m, dict):
             continue
         role = m.get("role")
-        size = _content_tokens(m.get("content"))
+        size = _content_tokens(m.get("content")) + (_tokens(own_reasoning(m)) if sends_reasoning else 0)
         if role == "user":
             text = m.get("content") if isinstance(m.get("content"), str) else ""
             if text.lstrip().startswith(_SUMMARY_PREFIXES):
