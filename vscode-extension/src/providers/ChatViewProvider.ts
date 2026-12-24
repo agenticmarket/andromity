@@ -805,7 +805,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         title: title || "",
         project_path: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         profile: this._currentProfile,
-        model: (this._currentModel || "").replace(/^~+/, ""),
+        model: this._currentModel || "",
         provider: this._currentProvider,
         mode: this._currentMode,
         reasoning_effort: this._currentReasoning,
@@ -1472,6 +1472,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         void this.fetchAndPostSessions();
         await this.sendPromptFromExternal(prompt, undefined, { taskName, targetSessionId: created.id, forkSessionIfBusy: false });
       },
+      offerPrompt: (prompt, taskName) => this._offerPrompt(prompt, taskName),
       reviewIn: async (sessionId) => {
         const sid = sessionId || this._currentSessionId;
         if (!sid) return null;
@@ -1496,6 +1497,38 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       },
       modelLabel: () => this._currentModel || "the chat's model",
     };
+  }
+
+  /** Puts a prompt in the box of a blank chat. The user reads it, changes it and sends it, or doesn't. */
+  private async _offerPrompt(prompt: string, taskName: string): Promise<boolean> {
+    await vscode.commands.executeCommand("andromity.chatView.focus");
+    for (let i = 0; i < 20 && !this._view; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    await this._whenWebviewReady();
+    const sessionId = this._view && this._rpcClient ? await this._blankSession(taskName) : null;
+    if (!sessionId) {
+      vscode.window.showWarningMessage("Andromity is still starting. Try again in a moment.");
+      return false;
+    }
+    this._postToWebview({ type: "offer_prompt", prompt, sessionId });
+    return true;
+  }
+
+  /** The chat that is open when nothing was said in it yet, otherwise a new one. */
+  private async _blankSession(name: string): Promise<string | null> {
+    if (this._creatingSession) await this._creatingSession.catch(() => null);
+    if (!this._rpcClient) return null;
+    const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (this._currentSessionId && !this.isSessionRunning(this._currentSessionId) && !this._pendingExternal.has(this._currentSessionId)) {
+      const current = await this._rpcClient.call<any>("session.get", { session_id: this._currentSessionId, project_path: workspaceFolder }).catch(() => null);
+      if (current && Array.isArray(current.messages) && !current.messages.length && !current.external_review) return this._currentSessionId;
+    }
+    const created = await this._rpcClient.call<SessionInfo>("session.create", { name, project_path: workspaceFolder }).catch(() => null);
+    if (!created?.id) return null;
+    this._sessionNames.set(created.id, created.name || name);
+    this.setCurrentSessionId(created.id);
+    void this.fetchAndPostSessions();
+    void vscode.commands.executeCommand("andromity.refreshSessions");
+    return created.id;
   }
 
   /** Opens Changes Review on the latest turn with the Create pull request form. */
@@ -2445,7 +2478,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         ? configData.pinned_models
         : [
             { id: "auto", provider: "andromity", name: "Andromity Auto" },
-            { id: "anthropic/claude-3.7-sonnet", provider: "openrouter", name: "Claude 3.7 Sonnet" },
+            { id: "~anthropic/claude-sonnet-latest", provider: "openrouter", name: "Claude Sonnet (latest)" },
           ];
       this._currentProvider = configData?.default_provider || "andromity";
       this._currentModel = configData?.default_model || "auto";
@@ -2871,7 +2904,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             this._persistLastActiveSession();
           }
 
-          const cleanModel = (message.model || this._currentModel || "").replace(/^~+/, "");
+          const cleanModel = message.model || this._currentModel || "";
           const activeSid = targetSessionId || this._currentSessionId;
           if (activeSid) {
             this._runningSessions.add(activeSid);

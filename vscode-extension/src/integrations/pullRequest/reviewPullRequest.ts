@@ -24,6 +24,8 @@ export interface ReviewHost {
   reviewIn(sessionId?: string): Promise<{ sessionId: string; target: ReviewTarget } | null>;
   /** The last answer of a chat, as plain text. */
   lastAnswer(sessionId: string): Promise<string | null>;
+  /** Puts a prompt in the box of a blank chat and leaves sending it to the user. False when there is no chat to open. */
+  offerPrompt?(prompt: string, taskName: string): Promise<boolean>;
   /** The chat model new chats use, for telling the user where GitHub text is sent. */
   modelLabel?(): string;
 }

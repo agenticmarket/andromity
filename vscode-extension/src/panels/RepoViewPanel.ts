@@ -61,7 +61,7 @@ export class RepoViewPanel {
   private ready = false;
   private queued: (() => Promise<void>) | null = null;
 
-  static show(extensionUri: vscode.Uri, host: ReviewHost, focus?: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask" }): RepoViewPanel {
+  static show(extensionUri: vscode.Uri, host: ReviewHost, focus?: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask"; tab?: "conversation" }): RepoViewPanel {
     const existing = RepoViewPanel.current;
     if (existing) {
       existing.panel.reveal();
@@ -83,7 +83,7 @@ export class RepoViewPanel {
     return RepoViewPanel.current;
   }
 
-  private constructor(private readonly panel: vscode.WebviewPanel, extensionUri: vscode.Uri, host: ReviewHost, focus?: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask" }) {
+  private constructor(private readonly panel: vscode.WebviewPanel, extensionUri: vscode.Uri, host: ReviewHost, focus?: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask"; tab?: "conversation" }) {
     this.controller = new RepoViewController({
       post: (message) => { void this.panel.webview.postMessage(message); },
       github: githubClient,
@@ -110,7 +110,7 @@ export class RepoViewPanel {
     panel.webview.onDidReceiveMessage((message) => { void this.handle(message); }, null, this.disposables);
   }
 
-  private async focus(target: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask" }): Promise<void> {
+  private async focus(target: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask"; tab?: "conversation" }): Promise<void> {
     if (!this.ready) {
       this.queued = () => this.focus(target);
       return;
@@ -120,6 +120,7 @@ export class RepoViewPanel {
       void vscode.window.showInformationMessage(`#${target.number} isn't in a repository open in this window, or this GitHub sign-in can't see it.`);
       return;
     }
+    if (target.tab) void this.panel.webview.postMessage({ type: "open_tab", tab: target.tab, number: target.number });
     if (target.sheet) void this.panel.webview.postMessage({ type: "open_sheet", sheet: target.sheet, number: target.number });
   }
 
@@ -156,6 +157,8 @@ export class RepoViewPanel {
       case "open_check": return c.openCheck(message.number, message.index);
       case "review": return c.review(message.number, message.focus);
       case "ask": return c.ask(message.number, message.question);
+      case "fix": return c.fix(message.number, message.threads);
+      case "auto_reviews": return c.openAutoReviews();
       default: return;
     }
   }

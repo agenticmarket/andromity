@@ -829,6 +829,12 @@
           "default": true,
           "description": "Draft the pull request description with your selected model. Turn off for projects that do not accept AI-written pull request text. The commit message is still drafted."
         },
+        "andromity.pullRequest.reviewNotifications": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "Show a notification when a review arrives on the open pull request of the branch you have checked out. GitHub is only checked while you are signed in to GitHub in VS Code and this window has focus."
+        },
         "andromity.pullRequest.sizeWarningLines": {
           "type": "number",
           "default": 300,

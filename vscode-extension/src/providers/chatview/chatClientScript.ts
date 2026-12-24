@@ -914,10 +914,9 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
     let lastAuthState = null;
     const DEFAULT_POPULAR_MODELS = [
       { id: 'auto', name: 'Andromity Auto (Smart Router)', provider: 'andromity', pricing: 'Free' },
-      { id: 'qwen/qwen-2.5-coder-32b-instruct:free', name: 'Qwen 2.5 Coder 32B Free', provider: 'openrouter', pricing: 'Free' },
-      { id: 'deepseek/deepseek-r1:free', name: 'DeepSeek R1 Free', provider: 'openrouter', pricing: 'Free' },
-      { id: 'meta-llama/llama-3.3-70b-instruct:free', name: 'Llama 3.3 70B Free', provider: 'openrouter', pricing: 'Free' },
-      { id: 'openrouter/auto', name: 'OpenRouter Auto (Frontier)', provider: 'openrouter', pricing: 'Free' }
+      { id: 'openrouter/free', name: 'OpenRouter Free Models', provider: 'openrouter', pricing: 'Free' },
+      { id: 'openrouter/auto', name: 'OpenRouter Auto', provider: 'openrouter', pricing: '' },
+      { id: '~anthropic/claude-sonnet-latest', name: 'Claude Sonnet (latest)', provider: 'openrouter', pricing: '' }
     ];
     let allModels = [...DEFAULT_POPULAR_MODELS];
     let pinnedModels = ${scriptJson(state.pinnedModels || [])};
@@ -12069,6 +12068,24 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
             updateSessionCollabBadge(msg);
           }
           break;
+
+        case 'offer_prompt': {
+          if (typeof msg.prompt !== 'string' || !msg.prompt || !promptInput) break;
+          const offeredTo = msg.sessionId || currentSessionId;
+          const offeredState = sessionsState[offeredTo] = sessionsState[offeredTo] || {};
+          const shownNow = offeredTo === currentSessionId;
+          const draftText = String((shownNow ? promptInput.value : offeredState.draftInput) || '').replace(/\\s+$/, '');
+          offeredState.draftInput = draftText ? draftText + '\\n\\n' + msg.prompt : msg.prompt;
+          if (!shownNow) break;
+          promptInput.value = offeredState.draftInput;
+          promptInput.style.height = 'auto';
+          promptInput.style.height = Math.min(promptInput.scrollHeight, 160) + 'px';
+          if (sendBtn) sendBtn.classList.add('has-text');
+          promptInput.focus();
+          promptInput.setSelectionRange(0, 0);
+          promptInput.scrollTop = 0;
+          break;
+        }
 
         case 'external_prompt': {
           const extPrompt = msg.prompt || '';
