@@ -196,6 +196,8 @@ def get_context_limit_for_model(provider_key: str, model_id: str) -> int:
     Checks live cache first, then falls back to catalog and Ollama live query.
     Returns 32768 if unknown.
     """
+    from andromity.core.connections import listed_model_id
+    model_id = listed_model_id(provider_key, model_id)
     # 1. Check live cache from memory (super-fast, avoiding disk I/O in loops)
     cache = _load_mem_context_cache()
     cached_ctx = cache.get(provider_key, {}).get(model_id)
@@ -224,7 +226,8 @@ def get_context_limit_for_model(provider_key: str, model_id: str) -> int:
 def _openrouter_can_run_agent(item: dict) -> bool:
     """Whether a listed OpenRouter model answers chat requests that carry tools, as far as its metadata says."""
     endpoints, parameters = item.get("endpoints"), item.get("supported_parameters")
-    if isinstance(endpoints, list) and endpoints and "/api/v1/chat/completions" not in endpoints:
+    if (isinstance(endpoints, list) and endpoints and all(isinstance(path, str) for path in endpoints)
+            and not any(path.endswith("/chat/completions") for path in endpoints)):
         return False
     if str(item.get("id") or "").endswith(":batch"):
         return False
@@ -867,7 +870,8 @@ def get_cached_live_models(provider_key: str = None) -> list[dict]:
     """Retrieve cached live models from memory cache (synced with disk)."""
     try:
         data = _load_mem_catalog_cache()
-        if provider_key == "openrouter":
+        from andromity.config import config
+        if provider_key and ((config.get_provider_config(provider_key) or {}).get("type") or provider_key) == "openrouter":
             return [m for m in data.get(provider_key, []) if not isinstance(m, dict) or _openrouter_can_run_agent(m)]
         if provider_key:
             return data.get(provider_key, [])
@@ -878,6 +882,16 @@ def get_cached_live_models(provider_key: str = None) -> list[dict]:
     except Exception:
         pass
     return []
+
+
+def cached_model_ids(provider_key: str) -> set[str]:
+    """Every id in a connection's fetched list, also of models the agent can't use."""
+    rows = _load_mem_catalog_cache()
+    rows = rows.get(provider_key) if isinstance(rows, dict) else None
+    if not isinstance(rows, list):
+        return set()
+    return {m["id"] for m in rows if isinstance(m, dict) and isinstance(m.get("id"), str)}
+
 
 def _cache_and_return(provider_key: str, models: list[dict]) -> list[dict]:
     """Save context limits and full catalog to cache before returning the models."""

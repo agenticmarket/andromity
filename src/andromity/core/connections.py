@@ -136,18 +136,26 @@ TITLE_MAX_TOKENS = 256
 TITLE_TIMEOUT_SECONDS = 20
 
 
-def _listed_ids(provider: str) -> set[str]:
-    """Model ids in the connection's own list, as last fetched; empty when it was never fetched."""
-    from andromity.core.models import get_cached_live_models
-    return {m["id"] for m in get_cached_live_models(provider) if isinstance(m, dict) and isinstance(m.get("id"), str)}
+def listed_model_id(provider: str, model: str) -> str:
+    """The id OpenRouter lists for a saved one; other connections' ids are returned as they are.
 
-
-def _openrouter_id(provider: str, model: str) -> str:
-    """OpenRouter's `~vendor/name-latest` ids need their `~`; put it back on an id saved without one."""
-    if "/" not in model or model.startswith("~") or "-latest" not in model:
+    LiteLLM's `openrouter/` in front of `vendor/name` is dropped, and a `~vendor/name-latest` saved without its
+    `~` gets it back when the connection's list has only that spelling.
+    """
+    if not isinstance(model, str) or "/" not in model:
         return model
-    listed = _listed_ids(provider)
-    return "~" + model if model not in listed and "~" + model in listed else model
+    saved = config.get_provider_config(provider) or {}
+    if (saved.get("type") or provider) != "openrouter":
+        return model
+    bare = model.removeprefix("openrouter/")
+    if "/" not in bare:
+        return model
+    if "-latest" in bare and not bare.startswith("~"):
+        from andromity.core.models import cached_model_ids
+        listed = cached_model_ids(provider)
+        if bare not in listed and "~" + bare in listed:
+            return "~" + bare
+    return bare
 
 
 def provider_request(provider: str, model: str) -> dict[str, Any]:
@@ -159,8 +167,7 @@ def provider_request(provider: str, model: str) -> dict[str, Any]:
     model = model or saved.get("model") or ("auto" if provider == "andromity" else "")
     if not model:
         raise ValueError("Choose a model for this connection.")
-    if adapter == "openrouter":
-        model = _openrouter_id(provider, model)
+    model = listed_model_id(provider, model)
     prefix = adapter + "/"
     routed = kind not in _OWN_MODEL_NAMES and model not in _PREFIXED_MODEL_IDS and (
         model.startswith(prefix) or (adapter == "ollama_chat" and model.startswith("ollama/")))
@@ -173,7 +180,7 @@ def provider_request(provider: str, model: str) -> dict[str, Any]:
     if provider == "andromity" and not key:
         key = "anonymous_trial"
     if provider == "opencode" and not key:
-        raise ValueError("Add your OpenCode API key to use this connection.")
+        raise ValueError("No API key is saved for OpenCode. Add your OpenCode API key to use this connection.")
     if adapter in ("openai", "nvidia_nim") and provider not in ("openai", "andromity") and not key:
         # LiteLLM otherwise reads OPENAI_API_KEY even for an unrelated endpoint.
         key = "not-required"
@@ -263,6 +270,11 @@ def _probe_error_type(error_type: str, status: Optional[int], detail: str = "") 
 
     A 403 for an accepted key means the account may not use the chosen model, not that the key is bad.
     """
+    if error_type in ("data_policy", "tools_unsupported", "region_unsupported"):
+        return error_type
+    if error_type == "request_rejected":
+        # The test shows the provider's own words for these.
+        return "generic"
     if status == 401:
         return "auth_error"
     if status == 403:
@@ -336,7 +348,6 @@ _FAILURE_MESSAGES = {
     "tools_unsupported": "This model can't use tools, which Andromity needs to read and edit files. Choose another model.",
     "data_policy": "Your account's privacy settings with this provider exclude the model. Change them there, or choose another model.",
     "region_unsupported": "The provider doesn't serve this model in your region. Choose another model or provider.",
-    "request_rejected": "The provider rejected the request. Check the model ID, or choose another model.",
     "stream_interrupted": "The provider stopped before completing the response. Retry in a moment.",
     "airgap": "Air-gap mode blocks this provider. Choose a local model or allow its host.",
 }

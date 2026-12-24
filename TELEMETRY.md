@@ -30,7 +30,7 @@ Every event includes the random ID, the client (`vscode`, `tui`, `cli` or `serve
 
 Session duration is the time from the session's first request to its latest one, counted from when the session was last opened.
 
-Model and provider names are the identifiers you configured (for example `anthropic` and `claude-sonnet-4-6`). If a model is configured as the path of a model file (for example a `.gguf` or `.safetensors` file), only the file's name without its folder or extension is sent; any other path is sent as `local-path` and a URL as `url`. OpenRouter's `~vendor/model-latest` names are model names, not paths, and are sent without the `~`. A provider name that looks like a path, URL or hostname is sent as `unknown`. Values are length-limited and stripped to safe characters before sending, and anything that looks like an API key is removed.
+Model and provider names are the identifiers you configured (for example `anthropic` and `claude-sonnet-4-6`). If a model is configured as the path of a model file (for example a `.gguf` or `.safetensors` file), only the file's name without its folder or extension is sent; any other path is sent as `local-path` and a URL as `url`. A known vendor's `~vendor/model-latest` name on OpenRouter, such as `~anthropic/claude-sonnet-latest`, is a model name and is sent without the `~`. A provider name that looks like a path, URL or hostname is sent as `unknown`. Values are length-limited and stripped to safe characters before sending, and anything that looks like an API key is removed.
 
 Events that can't be sent right away wait in `.telemetry_outbox.json` in the config folder, for up to 7 days and at most 100 events, and are retried later. Events the worker refuses are dropped rather than retried.
 

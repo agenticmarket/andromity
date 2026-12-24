@@ -246,6 +246,9 @@ Unified Git Diff:
         resolved_key = api_key or os.environ.get("OPENROUTER_API_KEY") or os.environ.get("GEMINI_API_KEY")
         if resolved_key:
             completion_kwargs["api_key"] = resolved_key
+        if model.startswith("openrouter/"):
+            # Keeps OpenRouter's own ids, such as openrouter/free, whole.
+            completion_kwargs["custom_llm_provider"] = "openrouter"
 
         response = litellm.completion(**completion_kwargs)
         review_content = response.choices[0].message.content
