@@ -28,6 +28,8 @@
 
 Connect your preferred AI provider (**Anthropic Claude, OpenAI, Google Gemini, DeepSeek, Groq, OpenRouter, NVIDIA NIM**, or any OpenAI-compatible endpoint) or run models **locally and free with Ollama**.
 
+**Reviewing pull requests as a team?** [andromity.com](https://andromity.com) is a separate, hosted AI code reviewer from the same team. It is a GitHub App that reviews pull requests and answers questions on GitHub, in Slack and in Linear.
+
 ---
 
 ## ⚡ Quick Install & Get Started
