@@ -464,7 +464,7 @@ export class RepoViewController {
     const repo = this.current;
     const name = repo?.branch;
     this.branchRead = name ?? null;
-    if (!repo || !name || !/^[A-Za-z0-9._/-]{1,200}$/.test(name)) {
+    if (!repo || !name || name.length > 250) {
       this.branch = null;
       return;
     }

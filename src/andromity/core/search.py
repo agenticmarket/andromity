@@ -628,7 +628,7 @@ def _python_grep(
                 continue
 
             target = readable_target(file_path, fence)
-            if target is None:
+            if target is None or (skip_file and target != file_path and skip_file(target)):
                 continue
             # Skip special files and files larger than 5MB in pure Python fallback to prevent memory/CPU stalls
             size = _regular_file_size(target)
@@ -809,7 +809,7 @@ def find_files(
         filtered_files = []
         for f in matched_files:
             target = readable_target(Path(f), fence)
-            if target is None or (skip_file and skip_file(Path(f))):
+            if target is None or (skip_file and (skip_file(Path(f)) or skip_file(target))):
                 continue
             size = _regular_file_size(target)
             if size is None or size > MAX_SEARCHED_FILE_BYTES:

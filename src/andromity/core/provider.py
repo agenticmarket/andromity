@@ -77,13 +77,19 @@ def _record_unprocessable_rejections() -> None:
     openai_llm.drop_params_from_unprocessable_entity_error = recording
 
 
+_NAMED_STREAM_ERRORS = (
+    ("rate_limit", 429), ("context_length", 400), ("invalid_request", 400), ("insufficient_quota", 402),
+    ("insufficient_credits", 402), ("payment_required", 402), ("authentication", 401), ("permission", 403),
+)
+
+
 def _stream_error(error: Any) -> Dict[str, Any]:
     """An OpenRouter stream error in the shape LiteLLM can read: a numeric code, the words to show, nothing else."""
     error = error if isinstance(error, dict) else {"message": error if isinstance(error, str) else ""}
     code = _as_status(error.get("code"))
     if code is None:
-        limited = "rate_limit" in f"{error.get('code')} {error.get('type')}".lower()
-        code = 429 if limited else 502
+        named = f"{error.get('code')} {error.get('type')}".lower()
+        code = next((status for word, status in _NAMED_STREAM_ERRORS if word in named), 502)
     return {"message": _upstream_message(error) or _said(error) or _UNREADABLE_REPLY, "code": code, "metadata": {}}
 
 
@@ -1283,7 +1289,7 @@ def _chain_body(chain: List[BaseException]) -> Dict[str, Any]:
         if isinstance(inner, dict):
             return inner
         if isinstance(inner, str) and inner.strip() and not _HTML_PAGE.search(inner):
-            return {"message": inner.strip()}
+            return {**(body if isinstance(body, dict) else {}), "message": inner.strip()}
         if isinstance(body, dict) and body:
             return body
     return {}

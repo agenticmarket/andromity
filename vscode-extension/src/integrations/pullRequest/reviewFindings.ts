@@ -24,6 +24,8 @@ export interface Review {
   repliesOnly: boolean;
   body: string;
   findings: Finding[];
+  /** Comments GitHub holds beyond the ones that were read. */
+  unread?: number;
 }
 
 export interface ReviewedPull extends RepoRef {
@@ -255,7 +257,7 @@ export const BRANCH_REVIEWS_QUERY = `query($owner: String!, $repo: String!, $hea
       number headRefName isCrossRepository headRepositoryOwner { login }
       reviews(last: ${MAX_REVIEWS}) { nodes {
         id state submittedAt body viewerDidAuthor author { login }
-        comments(first: ${MAX_REVIEW_COMMENTS}) { nodes { path line originalLine body replyTo { id } } }
+        comments(first: ${MAX_REVIEW_COMMENTS}) { totalCount nodes { path line originalLine body replyTo { id } } }
       } }
     } }
   }
@@ -267,6 +269,7 @@ function readReview(raw: Record<string, unknown>): Review | null {
   if (typeof submittedAt !== "string" || !Number.isFinite(Date.parse(submittedAt))) return null;
   const author = login(raw.author);
   const comments = nodes(raw.comments, MAX_REVIEW_COMMENTS);
+  const unread = (positive(obj(raw.comments)?.totalCount) ?? 0) - comments.length;
   const body = block(raw.body, READ_LIMIT).text;
   const findings = comments.filter((entry) => !obj(entry.replyTo)).map((entry) => {
     const text = block(entry.body, READ_LIMIT).text;
@@ -287,6 +290,7 @@ function readReview(raw: Record<string, unknown>): Review | null {
     mine: raw.viewerDidAuthor === true,
     repliesOnly: state === "COMMENTED" && comments.length > 0 && !findings.length && !readable(body),
     body, findings,
+    ...(unread > 0 ? { unread } : {}),
   };
 }
 
@@ -318,7 +322,7 @@ export function reviewSummary(review: Review): string {
   const levels = (["High", "Medium", "Low"] as Severity[])
     .map((level) => ({ level, count: findings.filter((entry) => entry.severity === level).length }))
     .filter((entry) => entry.count);
-  const unrated = findings.length - levels.reduce((sum, entry) => sum + entry.count, 0);
+  const unrated = findings.length + (review.unread ?? 0) - levels.reduce((sum, entry) => sum + entry.count, 0);
   const verdict = review.state === "APPROVED" ? "approved" : review.state === "CHANGES_REQUESTED" ? "changes requested" : "";
   const parts = levels.map((entry) => `${entry.count} ${entry.level}`);
   if (unrated && (review.findings.length || !verdict)) parts.push(levels.length ? `${unrated} more` : `${unrated} ${unrated === 1 ? "comment" : "comments"}`);
@@ -340,7 +344,7 @@ function quote(text: string): string {
 }
 
 /** The prompt put in the chat box. GitHub's words appear only in quoted lines; the rest is fixed. */
-export function fixPrompt(repo: RepoRef, number: number, findings: Finding[]): string {
+export function fixPrompt(repo: RepoRef, number: number, findings: Finding[], unread = 0): string {
   const shown: string[] = [];
   let left = MAX_PROMPT_TEXT;
   for (const finding of findings.slice(0, MAX_FINDINGS)) {
@@ -354,7 +358,7 @@ export function fixPrompt(repo: RepoRef, number: number, findings: Finding[]): s
     shown.push(entry.length > MAX_PROMPT_TEXT ? `${cut(entry, MAX_PROMPT_TEXT)}\n> [cut, the rest is on GitHub]` : entry);
     left -= entry.length;
   }
-  const missing = findings.length - shown.length;
+  const missing = findings.length - shown.length + unread;
   const many = findings.length !== 1;
   return [
     `Fix ${many ? "these review findings" : "this review finding"} on pull request #${number} in ${repo.owner}/${repo.repo}. `
