@@ -6,7 +6,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from andromity.core.debug_log import get_logger
 from andromity.core.git_ops import NO_REPO_PROGRAMS
@@ -93,7 +93,9 @@ def is_link(path: "os.PathLike[str] | str") -> bool:
         return False
     if stat.S_ISLNK(info.st_mode):
         return True
-    return getattr(info, "st_reparse_tag", 0) in (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT)
+    # Only Windows reports reparse tags, and only there does `stat` have these constants.
+    tag = getattr(info, "st_reparse_tag", 0)
+    return bool(tag) and tag in (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT)
 
 
 def _real_path(path: "os.PathLike[str] | str") -> Optional[Path]:
@@ -428,6 +430,8 @@ def grep_search(
                 "--no-heading",
                 "--color=never",
                 "--no-follow",
+                "--with-filename",
+                "--null",
                 f"--max-count={max_results * 2}",
             ]
             if multiline:
@@ -492,14 +496,18 @@ def grep_search(
             no_match_count = 0
             git_env = dict(os.environ, GIT_PAGER="cat", PAGER="cat")
             # Run git grep once per expanded pattern (git grep doesn't support brace expansion)
+            one_file = search_path.is_file()
             for pat in expanded_patterns:
+                if one_file and pat and not _matches_glob_pattern(search_path.name, search_path.name, pat):
+                    no_match_count += 1
+                    continue
                 # FIX: Git explicitly forbids combining --no-index and --untracked (fatal exit 128).
                 # Inside a git worktree, use --untracked without --no-index.
-                cmd = ["git", *NO_REPO_PROGRAMS, "grep", "-n", "-I", "--untracked"]
+                cmd = ["git", *NO_REPO_PROGRAMS, "grep", "-n", "-I", "-z", "--untracked"]
                 if not case_sensitive:
                     cmd.append("-i")
                 cmd.extend(["-e", query, "--"])
-                cmd.append(pat if pat else ".")
+                cmd.append(f":(literal){search_path.name}" if one_file else pat if pat else ".")
                 result = subprocess.run(
                     cmd,
                     capture_output=True,
@@ -519,8 +527,8 @@ def grep_search(
             if all_git_lines:
                 filtered = []
                 for line in all_git_lines:
-                    match = _GREP_LINE.match(line)
-                    if match and not _is_excluded_path(Path(match.group(1)), search_path):
+                    match = _split_grep_line(line)
+                    if match and not _is_excluded_path(Path(match[0]), search_path):
                         filtered.append(line)
                 if filtered:
                     return _format_grep_output(filtered, search_path, max_results, skip_file, Path(git_cwd), fence)
@@ -586,7 +594,11 @@ def _python_grep(
     matches: List[str] = []
     timed_out = False
 
-    for dirpath, dirnames, filenames in os.walk(root):
+    walked = os.walk(root)
+    if root.is_file():
+        walked = iter([(str(root.parent), [], [root.name])])
+        root = root.parent
+    for dirpath, dirnames, filenames in walked:
         if _time.monotonic() >= deadline:
             timed_out = True
             break
@@ -677,7 +689,18 @@ def _matches_glob_pattern(rel_path: str, fname: str, pattern: str) -> bool:
     return False
 
 
-_GREP_LINE = re.compile(r"^((?:\\\\\?\\)?(?:[A-Za-z]:)?[^:\n]*):(\d+):(.*)$", re.S)
+_GREP_LINE = re.compile(r"^((?:\\\\\?\\)?(?:[A-Za-z]:)?[^\n]*?):(\d+):(.*)$", re.S)
+_GREP_LINE_AFTER_NAME = re.compile(r"^(\d+)[:\0](.*)$", re.S)
+
+
+def _split_grep_line(line: str) -> Optional[Tuple[str, str, str]]:
+    """(file, line number, text) of a search result, whose file name ends at a NUL when the tool wrote one."""
+    name, nul, rest = line.partition("\0")
+    if nul:
+        match = _GREP_LINE_AFTER_NAME.match(rest)
+        return (name, match.group(1), match.group(2)) if match else None
+    match = _GREP_LINE.match(line)
+    return (match.group(1), match.group(2), match.group(3)) if match else None
 
 
 def _format_grep_output(lines: List[str], root: Path, max_results: int,
@@ -686,28 +709,31 @@ def _format_grep_output(lines: List[str], root: Path, max_results: int,
                         fence: Optional[Path] = None) -> str:
     if skip_file or fence is not None:
         kept = []
+        allowed: Dict[str, bool] = {}
         for raw_line in lines:
-            match = _GREP_LINE.match(raw_line)
+            match = _split_grep_line(raw_line)
             if not match:
                 continue
-            file_path = Path(match.group(1))
-            if not file_path.is_absolute():
-                file_path = (base or root) / file_path
-            if skip_file and skip_file(file_path):
-                continue
-            if fence is not None and not resolves_inside(file_path, fence):
-                continue
-            kept.append(raw_line)
+            name = match[0]
+            if name not in allowed:
+                file_path = Path(name)
+                if not file_path.is_absolute():
+                    file_path = (base or root) / file_path
+                allowed[name] = not (skip_file and skip_file(file_path)) and (
+                    fence is None or resolves_inside(file_path, fence))
+            if allowed[name]:
+                kept.append(raw_line)
         lines = kept
         if not lines:
             return "No matches found."
     formatted: List[str] = []
+    shown_from = root.parent if root.is_file() else root
     for raw_line in lines[:max_results]:
-        match = _GREP_LINE.match(raw_line)
+        match = _split_grep_line(raw_line)
         if match:
-            file_part, line_no, content = match.group(1), match.group(2), match.group(3)
+            file_part, line_no, content = match
             try:
-                rel = Path(file_part).relative_to(root)
+                rel = Path(file_part).relative_to(shown_from)
             except ValueError:
                 rel = Path(file_part)
             formatted.append(f"{rel}:{line_no}: {_truncate_line(content).strip()}")
