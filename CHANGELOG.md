@@ -4,8 +4,24 @@ All notable changes to Andromity are tracked here. We follow semantic versioning
 
 ## [Unreleased]
 
+## [0.2.29] — 2026-12-25
+
+### Added
+- **A notification when a review arrives (VS Code).** When someone reviews the open pull request of the branch you have checked out, VS Code shows it once, for example "Review finished on pull request #12: 2 High, 1 Medium". It works with any reviewer, human or bot, and shows High, Medium or Low only when the review uses those words itself. **Show** opens the pull request. GitHub is checked slowly, only while you are already signed in to GitHub in VS Code and the window has focus, and never in air-gap mode. Turn it off with `andromity.pullRequest.reviewNotifications`.
+- **Fix with Andromity (VS Code).** The notification and the open review threads in Pull Requests and Issues have a button that puts the findings into the box of a blank chat. Nothing runs until you read it and send it. Review text is cleaned and marked as a quote, and your permission mode and folder trust stay as they are.
+
+### Changed
+- **Only OpenRouter models that can run the agent are listed.** Models that work only in batches and models without tool support always failed in Andromity, so the list leaves them out.
+- **Built-in model names are up to date.** OpenRouter and Groq models that no longer exist are replaced, on OpenRouter by names such as `~anthropic/claude-sonnet-latest` that follow the newest version.
+- **`@skill` in a quoted line (`> ...`) no longer attaches the skill.** A quote is someone else's text, not a request.
+
+### Fixed
+- **OpenRouter's `~vendor/model-latest`, `openrouter/free` and `openrouter/auto` work.** Part of the name was cut off before the request was sent, so every request failed. Groq's `groq/compound` models and the GitHub Action had the same problem. A saved name that lost its `~` is repaired.
+- **DeepSeek's thinking models no longer refuse a chat after a tool call.** DeepSeek wants the reasoning of earlier answers sent back; Andromity now does that, for DeepSeek only.
+- **Failed requests say what went wrong and what to do next.** "Turn Interrupted" covered many causes. There are now separate messages for a provider's privacy settings that exclude a model, a model that can't use tools, a region that isn't served, a request the provider rejected, an answer that was cut off, a connection lost in the middle of an answer, and a retired model. A request without a saved key says so, instead of saying the key was rejected, and an error passed on by OpenRouter shows the words of the model's host.
+
 ### Security
-- **Search can't read or probe files outside the project through a link.** A repository could hold a link with a harmless name that points at a file elsewhere on the machine, and the built-in search used when ripgrep and `git grep` are missing would return that file's lines. Search and file listing now follow a link only when it stays inside the project, never enter linked folders (symbolic links and Windows junctions), and skip anything that isn't a regular file. Results from ripgrep and `git grep` are checked the same way (a stray line break inside a matched line can no longer carry text from a withheld file past that check), and ripgrep is told not to follow links even when the user's own ripgrep config asks it to. `list_dir` shows a link that leaves the project as not followed, without its size or type.
+- **Search and file listing stay inside the project.** Links in a repository, including Windows junctions, are followed only when they lead to a regular file inside the project, whichever search tool is used. `list_dir` marks a link that leaves the project as not followed.
 
 ## [0.2.28] — 2026-11-27
 
