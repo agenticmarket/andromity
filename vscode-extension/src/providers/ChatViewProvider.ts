@@ -180,6 +180,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private _creatingSession: Promise<string | null> | null = null;
   /** The chat a prompt was offered in. Start-up keeps it open instead of the last session. */
   private _offeredSessionId: string | undefined;
+  private _openingOffer: Promise<string | null> | null = null;
 
   private _boundClient: RpcClient | null = null;
   private _rpcDisposables: Array<() => void> = [];
@@ -1503,16 +1504,27 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   /** Puts a prompt in the box of a blank chat. The user reads it, changes it and sends it, or doesn't. */
   private async _offerPrompt(prompt: string, taskName: string): Promise<boolean> {
-    await vscode.commands.executeCommand("andromity.chatView.focus");
-    for (let i = 0; i < 20 && !this._view; i++) await new Promise((resolve) => setTimeout(resolve, 100));
-    await this._whenWebviewReady();
-    const sessionId = this._view && this._webviewReady && this._rpcClient ? await this._blankSession(taskName) : null;
-    if (!sessionId) {
+    const opening = this._openForOffer(taskName);
+    this._openingOffer = opening;
+    let sessionId: string | null;
+    try {
+      sessionId = await opening;
+    } finally {
+      if (this._openingOffer === opening) this._openingOffer = null;
+    }
+    if (!sessionId || !this._view) {
       vscode.window.showWarningMessage("Andromity is still starting. Try again in a moment.");
       return false;
     }
     this._postToWebview({ type: "offer_prompt", prompt, sessionId });
     return true;
+  }
+
+  private async _openForOffer(taskName: string): Promise<string | null> {
+    await vscode.commands.executeCommand("andromity.chatView.focus");
+    for (let i = 0; i < 20 && !this._view; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    await this._whenWebviewReady();
+    return this._view && this._webviewReady && this._rpcClient ? this._blankSession(taskName) : null;
   }
 
   /** The chat that is open when nothing was said in it yet, otherwise a new one. */
@@ -2512,8 +2524,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           .getConfiguration("andromity")
           .get<string>("startupSession", "last");
 
-        if (this._offeredSessionId && this._offeredSessionId === this._currentSessionId) {
+        if (this._openingOffer) await this._openingOffer.catch(() => null);
+        const offered = this._offeredSessionId;
+        this._offeredSessionId = undefined;
+        if (offered && offered === this._currentSessionId) {
           this._persistLastActiveSession();
+          await this._loadSession(offered);
         } else if (startupMode === "fresh") {
           // "fresh" mode: start on an empty conversation; previous sessions
           // remain accessible in the history drawer.

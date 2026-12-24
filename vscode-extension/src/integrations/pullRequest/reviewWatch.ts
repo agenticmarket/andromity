@@ -42,6 +42,8 @@ export const MIN_GAP_MS = 60_000;
 export const MIN_WAIT_MS = 2 * 60_000;
 export const MAX_WAIT_MS = 15 * 60_000;
 export const REFUSED_WAIT_MS = 60 * 60_000;
+/** How far this computer's clock may be from GitHub's. */
+const CLOCK_TOLERANCE_MS = 10 * 60_000;
 const BACKOFF = 1.5;
 const MAX_BRANCHES = 3;
 const MAX_PULLS_REMEMBERED = 100;
@@ -55,6 +57,7 @@ export class ReviewWatcher {
   private timer: unknown = null;
   private wait = MIN_WAIT_MS;
   private dueAt = 0;
+  private delay = 0;
   private running = false;
   private again = false;
   private disposed = false;
@@ -87,15 +90,21 @@ export class ReviewWatcher {
   focusChanged(): void {
     if (this.disposed) return;
     if (!this.deps.focused()) return this.cancel();
-    if (this.timer === null && !this.running) this.schedule(Math.max(1000, this.dueAt - this.deps.now()));
+    // Never longer than first planned: the clock may have been set back.
+    if (this.timer === null && !this.running) this.schedule(Math.max(1000, Math.min(this.delay, this.dueAt - this.deps.now())));
   }
 
   /** Another branch, a new commit or a changed setting: start again from the shortest wait. */
   changed(): void {
     if (this.disposed) return;
     this.wait = MIN_WAIT_MS;
-    if (this.running) this.again = true;
-    else this.schedule(Math.max(FIRST_CHECK_MS, this.untilNextLook()));
+    if (this.running) {
+      this.again = true;
+      return;
+    }
+    const wait = Math.max(FIRST_CHECK_MS, this.untilNextLook());
+    // A look that is due sooner stays: steady commits must not keep putting it off.
+    if (this.timer === null || this.dueAt - this.deps.now() > wait) this.schedule(wait);
   }
 
   /** Someone signed in or out of GitHub: earlier refusals no longer count. */
@@ -112,14 +121,15 @@ export class ReviewWatcher {
   }
 
   private untilNextLook(): number {
-    return this.lastLook + MIN_GAP_MS - this.deps.now();
+    return Math.min(MIN_GAP_MS, this.lastLook + MIN_GAP_MS - this.deps.now());
   }
 
   private schedule(ms: number): void {
     this.cancel();
     if (this.disposed) return;
     const now = this.deps.now();
-    const delay = Math.max(ms, this.limitedUntil - now, this.signInRefusedUntil - now);
+    const delay = Math.max(ms, Math.min(REFUSED_WAIT_MS, Math.max(this.limitedUntil, this.signInRefusedUntil) - now));
+    this.delay = delay;
     this.dueAt = now + delay;
     if (!this.deps.focused()) return;
     this.timer = this.deps.setTimer(() => {
@@ -171,7 +181,8 @@ export class ReviewWatcher {
     }
     if (!this.mayAsk()) return MAX_WAIT_MS;
     const branches = (await this.deps.branches()).filter((entry) => BRANCH.test(entry.branch)).slice(0, MAX_BRANCHES);
-    if (!branches.length) return MAX_WAIT_MS;
+    // Git may still be looking for repositories; asking it again costs nothing.
+    if (!branches.length) return MIN_WAIT_MS;
     const position = branches.map((entry) => `${branchKey(entry)}\n${entry.commit ?? ""}`).join("\n\n");
     if (position !== this.position) this.wait = MIN_WAIT_MS;
     this.position = position;
@@ -183,7 +194,7 @@ export class ReviewWatcher {
     }
     for (const entry of branches) {
       if (!this.mayAsk()) return Math.max(1000, this.untilNextLook());
-      if ((this.refused.get(entry.root) ?? 0) > this.deps.now()) continue;
+      if (this.refusedFor(entry) > 0) continue;
       this.lastLook = this.deps.now();
       try {
         const pull = await this.pullOf(github, entry);
@@ -193,8 +204,12 @@ export class ReviewWatcher {
         if (!this.noteFailure(error, entry, account)) return this.longer();
       }
     }
-    const refusedFor = Math.min(...branches.map((entry) => (this.refused.get(entry.root) ?? 0) - this.deps.now()));
+    const refusedFor = Math.min(...branches.map((entry) => this.refusedFor(entry)));
     return refusedFor > 0 ? refusedFor : this.longer();
+  }
+
+  private refusedFor(entry: WatchedBranch): number {
+    return Math.min(REFUSED_WAIT_MS, (this.refused.get(entry.root) ?? 0) - this.deps.now());
   }
 
   /** Remembers a refusal. False when the other repositories would only fail the same way. */
@@ -208,8 +223,6 @@ export class ReviewWatcher {
       case "unauthorized":
         if (account === this.account) this.signInRefusedUntil = now + REFUSED_WAIT_MS;
         return false;
-      case "network": case "timeout":
-        return false;
       case "sso": case "forbidden": case "not_found": case "oauth_restricted": case "invalid":
         if (account === this.account) this.refused.set(entry.root, now + REFUSED_WAIT_MS);
         return true;
@@ -220,6 +233,7 @@ export class ReviewWatcher {
 
   private async pullOf(github: GitHubClient, entry: WatchedBranch): Promise<ReviewedPull | null> {
     let failure: unknown = null;
+    let answered = false;
     const mine = entry.localOwner?.toLowerCase();
     const repos = entry.repos.slice(0, 2);
     for (let i = 0; i < repos.length; i++) {
@@ -227,6 +241,7 @@ export class ReviewWatcher {
       if (!this.mayAsk()) return null;
       try {
         const pulls = readReviewedPulls(await github.graphql(BRANCH_REVIEWS_QUERY, { owner: repo.owner, repo: repo.repo, head: entry.branch }), repo);
+        answered = true;
         const match = pulls.find((pull) => pull.headRef === entry.branch && (mine ? pull.headOwner?.toLowerCase() === mine : !pull.crossRepository));
         if (match) return match;
         if (entry.repos.length === 1 && i === 0 && this.mayAsk()) {
@@ -234,11 +249,11 @@ export class ReviewWatcher {
           if (parent) repos.push(parent);
         }
       } catch (error) {
-        if (!(error instanceof GitHubError) || !["not_found", "forbidden"].includes(error.kind)) throw error;
+        if (!(error instanceof GitHubError) || !["not_found", "forbidden", "sso", "oauth_restricted"].includes(error.kind)) throw error;
         failure = error;
       }
     }
-    if (failure) throw failure;
+    if (failure && !answered) throw failure;
     return null;
   }
 
@@ -273,7 +288,7 @@ export class ReviewWatcher {
     let known = this.known.get(key);
     if (!known) {
       // A pull request opened while its branch was watched can already have a review that is news.
-      known = new Set(pull.reviews.filter((review) => watchedSince === undefined || Date.parse(review.submittedAt) < watchedSince).map((review) => review.id));
+      known = new Set(pull.reviews.filter((review) => watchedSince === undefined || Date.parse(review.submittedAt) < watchedSince - CLOCK_TOLERANCE_MS).map((review) => review.id));
       this.known.set(key, known);
     }
     const store = this.announced();

@@ -176,3 +176,22 @@ export function ssoUrlFromHeader(header: unknown): string | null {
     return null;
   }
 }
+
+interface BranchState {
+  HEAD?: { name?: string; upstream?: { remote: string; name: string } };
+  remotes: { name: string; fetchUrl?: string; pushUrl?: string }[];
+}
+
+/** The GitHub repository a remote points at, or null when it is another host or there is no such remote. */
+export function githubRemote(state: BranchState, name: string | undefined, use: "fetch" | "push" = "fetch"): { owner: string; repo: string } | null {
+  const remote = state.remotes.find((entry) => entry.name === name);
+  const parsed = parseRemoteUrl(use === "push" ? remote?.pushUrl || remote?.fetchUrl : remote?.fetchUrl || remote?.pushUrl);
+  return parsed?.kind === "github" ? { owner: parsed.owner, repo: parsed.repo } : null;
+}
+
+/** Where the checked-out branch is pushed. A new branch often tracks the branch it started from, which is not that. */
+export function pushRepository(state: BranchState): { owner: string; repo: string } | null {
+  const { HEAD: head, remotes } = state;
+  const tracked = head?.upstream && head.upstream.name === head.name ? githubRemote(state, head.upstream.remote, "push") : null;
+  return tracked ?? githubRemote(state, "origin", "push") ?? githubRemote(state, remotes[0]?.name, "push");
+}

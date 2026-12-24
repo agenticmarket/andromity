@@ -2,6 +2,7 @@
    asks the chat to fix it. Everything here was written by someone on GitHub, so it is cleaned, quoted and
    only ever offered to the user as text. */
 
+import { Lexer, type Token, type Tokens } from "marked";
 import { block, line, type RepoRef, type Thread } from "./repoViewData.js";
 
 export type Severity = "High" | "Medium" | "Low";
@@ -48,20 +49,21 @@ const LAYOUT_TAGS = new Set(["picture", "source", "img", "details", "summary", "
 const EMOJI_MARKS = /[\ufe00-\ufe0f\u200d]|⟨U\+(?:FE0[0-9A-F]|200D)⟩/g;
 const LINE_BREAK = /\r\n?|[\n\u000b\u000c\u0085\u2028\u2029]/;
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
-const FENCE = /[ \t]{0,8}(?:>[ \t]{0,3}){0,3}(`{3,}(?=[^`\n]*(?:\n|$))|~{3,})[^\n]*(?:\n|$)/y;
-const FENCE_END = /[ \t>]{0,16}(`{3,}|~{3,})[ \t]*(?:\n|$)/y;
-const DEFINITION = / {0,3}\[(?!\^)[^\]\n]{1,500}\]:[ \t]{0,20}(?:\n[ \t]{0,20})?([^\s]+)([^\n]*)(?:\n|$)/y;
-const IMAGE = /!\[([^\]\n]{0,500})\]\((?:[^()\n]|\([^()\n]{0,200}\)){0,2000}\)/y;
-const LINK_WITH_TITLE = /\]\([ \t]{0,10}([^\s()]{0,2000})[ \t]{1,10}(?:"[^"\n]{0,2000}"|'[^'\n]{0,2000}'|\([^()\n]{0,2000}\))[ \t]{0,10}\)/y;
-const TAG_NAME = /<\/?([A-Za-z][A-Za-z0-9-]{0,30})/y;
-const TAG_ATTRIBUTE = /\s{1,200}[A-Za-z_:@][\w.:@-]{0,100}(?:\s{0,20}=\s{0,20}(?:"[^"]{0,4000}"|'[^']{0,4000}'|[^\s"'=<>`]{1,4000}))?/y;
+const IMAGE = /!\[((?:[^[\]\\\n]|\\.|\[[^[\]\n]{0,200}\]){0,500})\](?:\((?:[^()\\]|\\[\s\S]|\([^()\n]{0,500}\)){0,3000}\)|\[[^[\]\n]{0,300}\])/y;
+const LINK_TITLE = /\]\(\s{0,20}(<[^<>\n]{0,2000}>|(?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.){0,500}\)){0,2000})\s{1,20}(?:"(?:[^"\\]|\\[\s\S]){0,4000}"|'(?:[^'\\]|\\[\s\S]){0,4000}'|\((?:[^()\\]|\\[\s\S]){0,4000}\))\s{0,20}\)/y;
+const TAG_NAME = /<\/?([A-Za-z][A-Za-z0-9-]{0,60})/y;
+const TAG_ATTRIBUTE = /\s{1,200}[A-Za-z_:@][\w.:@-]{0,100}(?:\s{0,20}=\s{0,20}(?:"[^"]{0,20000}"|'[^']{0,20000}'|[^\s"'=<>`]{1,4000}))?/y;
 const TAG_END = /\s{0,200}\/?>/y;
+/** What GitHub leaves out besides tags, by how it starts and ends. */
+const HIDDEN_SPANS: [string | RegExp, string][] = [["<!--", "-->"], ["<?", "?>"], ["<![CDATA[", "]]>"], [/<![A-Za-z]/y, ">"]];
+/** More nested quotes and lists in one line than anyone writes; the parser would only waste time on them. */
+const DEEP_NESTING = /^(?:[ \t]{0,8}(?:[>*+-]|\d{1,9}[.)])){25}/m;
+/** As much of one comment as is read. */
+const READ_LIMIT = 20_000;
 const BADGE_WORDS = /^[\p{L}\p{N}][\p{L}\p{N} .-]{0,29}$/u;
 const SEVERITY_WORD = "(High|Medium|Low)";
 const SEVERITY_LEAD = new RegExp(`^[^\\p{L}\\p{N}|]*${SEVERITY_WORD}(?:\\s+(?:severity|priority|risk|impact))?[*_\`\\]\\)]*\\s*(?:$|[·•|:]|[-–—]\\s)`, "iu");
 const SEVERITY_FIELD = new RegExp(`(?:^|[|·•,;(\\[])[^\\p{L}\\p{N}\\n]{0,12}severity[*_\`]{0,4}\\s{0,4}[:=][^\\p{L}\\p{N}\\n]{0,16}${SEVERITY_WORD}(?![\\p{L}\\p{N}-])`, "iu");
-/** Enough of a comment to find the severity it opens with. */
-const OPENING_TEXT = 4000;
 
 function obj(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -106,19 +108,25 @@ function defused(value: string): string {
   return opened.size ? Array.from({ length: text.length }, (_, at) => (opened.has(at) ? "[" : text[at])).join("") : text;
 }
 
-/** Where a layout tag that starts at `from` ends, or -1 when it isn't one. */
-function layoutTagEnd(text: string, from: number): { end: number; name: string } | null {
+interface FoundTag {
+  end: number;
+  name: string;
+  attributes: boolean;
+}
+
+function tagAt(text: string, from: number): FoundTag | null {
   const opening = matchAt(TAG_NAME, text, from);
-  const name = opening?.[1].toLowerCase() ?? "";
-  if (!opening || !LAYOUT_TAGS.has(name)) return null;
+  if (!opening) return null;
   let at = from + opening[0].length;
+  let attributes = false;
   for (let count = 0; count < 40; count++) {
     const attribute = matchAt(TAG_ATTRIBUTE, text, at);
     if (!attribute) break;
+    attributes = true;
     at += attribute[0].length;
   }
   const closing = matchAt(TAG_END, text, at);
-  return closing ? { end: at + closing[0].length, name } : null;
+  return closing ? { end: at + closing[0].length, name: opening[1].toLowerCase(), attributes } : null;
 }
 
 /** For each run of backticks, where the next run of the same length starts. */
@@ -134,106 +142,106 @@ function backtickPairs(text: string): Map<number, { length: number; next: number
   return pairs;
 }
 
-/** Comment text as its readers on GitHub see it: no HTML comments, tags, link titles or link definitions,
- *  which are hidden there. Code stays exactly as written. Reads from left to right once. */
-export function readable(value: string): string {
-  const text = value.replace(/\r\n?/g, "\n").replace(EMOJI_MARKS, "");
-  const pairs = backtickPairs(text);
+/** The visible part of the text of one block. `html` is an HTML block, where Markdown means nothing;
+ *  `open` says the comment was cut, so something that doesn't end here may still have been hidden. */
+function visibleText(text: string, html: boolean, open: boolean): string {
+  const pairs = html ? new Map<number, never>() : backtickPairs(text);
+  const endless = new Set<string>();
   const out: string[] = [];
   let at = 0;
-  let lineStart = true;
-  let afterBlank = true;
-  let commentsEnd = false;
   const keep = (end: number) => { out.push(text.slice(at, end)); at = end; };
   while (at < text.length) {
-    if (lineStart) {
-      const fence = matchAt(FENCE, text, at);
-      if (fence) {
-        let end = at + fence[0].length;
-        while (end < text.length) {
-          const closing = matchAt(FENCE_END, text, end);
-          const lineEnd = text.indexOf("\n", end);
-          end = lineEnd < 0 ? text.length : lineEnd + 1;
-          if (closing && closing[1][0] === fence[1][0] && closing[1].length >= fence[1].length) break;
-        }
-        keep(end);
-        afterBlank = true;
-        continue;
-      }
-      const definition = afterBlank ? matchAt(DEFINITION, text, at) : null;
-      if (definition) {
-        at += definition[0].length;
-        const title = definition[2].trim();
-        const closer = title[0] === "(" ? ")" : title[0];
-        if (/^["'(]/.test(title) && (title.length < 2 || !title.endsWith(closer))) {
-          for (let open = true; open && at < text.length && text[at] !== "\n";) {
-            const lineEnd = text.indexOf("\n", at);
-            const end = lineEnd < 0 ? text.length : lineEnd + 1;
-            open = !text.slice(at, end).includes(closer);
-            at = end;
-          }
-        }
-        continue;
-      }
-      const lineEnd = text.indexOf("\n", at);
-      afterBlank = !text.slice(at, lineEnd < 0 ? text.length : lineEnd).trim();
-    }
     const ch = text[at];
-    const opensLine = lineStart;
-    lineStart = false;
-    if (ch === "\n") {
-      keep(at + 1);
-      lineStart = true;
-    } else if ((ch === " " || ch === "\t") && opensLine) {
-      keep(at + 1);
-      lineStart = false;
-      while (text[at] === " " || text[at] === "\t") keep(at + 1);
-      if (text.startsWith("<!--", at) && text.indexOf("-->", at) < 0) break;
-    } else if (ch === "\\" && at + 1 < text.length && text[at + 1] !== "\n") {
-      keep(at + 2);
-    } else if (ch === "`") {
-      const run = pairs.get(at);
+    if (ch === "\\" && !html && at + 1 < text.length) keep(at + 2);
+    else if (ch === "`" && !html) {
+      const run = pairs.get(at) as { length: number; next: number } | undefined;
       const length = run?.length ?? 1;
-      const isCode = !!run && run.next > 0 && !/\n[ \t]*\n/.test(text.slice(at, run.next));
-      keep(isCode ? run.next + length : at + length);
-    } else if (ch === "<" && text.startsWith("<!--", at)) {
-      const end = commentsEnd ? -1 : text.indexOf("-->", at + 4);
-      if (end >= 0) at = end + 3;
-      else if (opensLine) break;
-      else {
-        commentsEnd = true;
-        keep(at + 4);
-      }
+      keep(run && run.next > 0 ? run.next + length : at + length);
     } else if (ch === "<") {
-      const tag = layoutTagEnd(text, at);
-      if (tag) {
+      const span = HIDDEN_SPANS.find(([start]) => (typeof start === "string" ? text.startsWith(start, at) : matchAt(start, text, at)));
+      const end = span && !endless.has(span[1]) ? text.indexOf(span[1], at + 2) : -1;
+      const tag = span ? null : tagAt(text, at);
+      if (span && end >= 0) at = end + span[1].length;
+      else if (span && (html || open)) break;
+      else if (tag && (tag.attributes || LAYOUT_TAGS.has(tag.name))) {
         if (tag.name === "br") out.push("\n");
         at = tag.end;
-      } else keep(at + 1);
-    } else if (ch === "!") {
+      } else {
+        if (span) endless.add(span[1]);
+        keep(at + 1);
+      }
+    } else if (ch === "!" && !html) {
       const image = matchAt(IMAGE, text, at);
       if (image) {
         if (BADGE_WORDS.test(image[1])) out.push(image[1]);
         at += image[0].length;
       } else keep(at + 1);
-    } else if (ch === "]") {
-      const link = matchAt(LINK_WITH_TITLE, text, at);
+    } else if (ch === "]" && !html) {
+      const link = matchAt(LINK_TITLE, text, at);
       if (link) {
         out.push(`](${link[1]})`);
         at += link[0].length;
       } else keep(at + 1);
     } else {
       let end = at + 1;
-      while (end < text.length && !"\n\\`<!]".includes(text[end])) end++;
+      while (end < text.length && !"\\`<!]".includes(text[end])) end++;
       keep(end);
     }
   }
-  return defused(out.join("").split("\n").map((row) => row.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim());
+  return out.join("");
+}
+
+function indented(text: string, first: string): string {
+  const rest = " ".repeat(first.length);
+  return text.split("\n").map((row, i) => (i ? (row ? rest + row : row) : first + row)).join("\n");
+}
+
+function visibleBlocks(tokens: Token[], open: boolean, between = "\n\n"): string {
+  const shown = (text: string) => visibleText(text, false, open);
+  return tokens.map((token) => {
+    switch (token.type) {
+      case "space": return "";
+      case "code": case "hr": return token.raw.replace(/^\n+/, "").trimEnd();
+      case "def": return (token as Tokens.Def).tag.startsWith("^") ? shown(token.raw).trimEnd() : "";
+      case "html": return visibleText(token.raw, true, open).trim();
+      case "heading": return `${"#".repeat((token as Tokens.Heading).depth)} ${shown((token as Tokens.Heading).text)}`;
+      case "blockquote": return visibleBlocks((token as Tokens.Blockquote).tokens, open).split("\n").map((row) => `> ${row}`).join("\n");
+      case "list": {
+        const list = token as Tokens.List;
+        return list.items.map((item, i) => {
+          const marker = list.ordered ? `${(Number(list.start) || 1) + i}. ` : "- ";
+          const box = item.task ? `[${item.checked ? "x" : " "}] ` : "";
+          return indented(box + visibleBlocks(item.tokens, open, item.loose ? "\n\n" : "\n"), marker);
+        }).join("\n");
+      }
+      case "table": {
+        const table = token as Tokens.Table;
+        const row = (cells: Tokens.TableCell[]) => `| ${cells.map((cell) => shown(cell.text)).join(" | ")} |`;
+        return [row(table.header), `|${table.header.map(() => " --- |").join("")}`, ...table.rows.map(row)].join("\n");
+      }
+      default: return shown("text" in token && typeof token.text === "string" ? token.text : token.raw).trim();
+    }
+  }).filter(Boolean).join(between);
+}
+
+/** Comment text as its readers on GitHub see it: no HTML comments, tags, link titles or link definitions,
+ *  which are hidden there. Code stays as written. */
+export function readable(value: string): string {
+  const open = value.length >= READ_LIMIT;
+  const text = cut(value, READ_LIMIT).replace(/\r\n?/g, "\n").replace(EMOJI_MARKS, "");
+  let shown: string;
+  try {
+    // Only the blocks: the parser's reading of the text inside them takes too long on hostile input.
+    shown = DEEP_NESTING.test(text) ? visibleText(text, true, open) : visibleBlocks(new Lexer({ gfm: true }).blockTokens(text, []), open);
+  } catch {
+    shown = visibleText(text, true, open);
+  }
+  return defused(shown.split("\n").map((row) => row.trimEnd()).join("\n").replace(/^\n+/, "").trimEnd());
 }
 
 /** The severity a comment gives itself in its opening lines. Other scales are not translated. */
 export function severityOf(body: string): Severity | null {
-  const opening = readable(cut(body, OPENING_TEXT)).split("\n").map((row) => row.trim()).filter(Boolean).slice(0, 3);
+  const opening = readable(body).split("\n").map((row) => row.trim()).filter(Boolean).slice(0, 3);
   const said = (opening[0] && SEVERITY_LEAD.exec(opening[0])) || opening.map((row) => SEVERITY_FIELD.exec(row)).find(Boolean);
   if (!said) return null;
   const word = said[1].toLowerCase();
@@ -259,13 +267,18 @@ function readReview(raw: Record<string, unknown>): Review | null {
   if (typeof submittedAt !== "string" || !Number.isFinite(Date.parse(submittedAt))) return null;
   const author = login(raw.author);
   const comments = nodes(raw.comments, MAX_REVIEW_COMMENTS);
-  const body = block(raw.body, MAX_FINDING_TEXT * 2).text;
+  const body = block(raw.body, READ_LIMIT).text;
   const findings = comments.filter((entry) => !obj(entry.replyTo)).map((entry) => {
-    const text = block(entry.body, MAX_FINDING_TEXT * 2).text;
+    const text = block(entry.body, READ_LIMIT).text;
+    let severity: Severity | null | undefined;
     return {
       path: line(entry.path, 300),
       line: positive(entry.line) ?? positive(entry.originalLine),
-      severity: severityOf(text),
+      // Read when asked for: most reviews a check brings were seen before.
+      get severity() {
+        if (severity === undefined) severity = severityOf(text);
+        return severity;
+      },
       comments: [{ author, body: text }],
     };
   });

@@ -5,12 +5,12 @@ import * as vscode from "vscode";
 import { currentAirGap } from "../../airgapState.js";
 import { recordFeatureUse } from "../../telemetry/featureUsage.js";
 import { GitHubClient, type FetchLike, type HttpResponse } from "./github.js";
-import { parseRemoteUrl } from "./remotes.js";
+import { githubRemote, pushRepository } from "./remotes.js";
 import type { ItemKind, RepoRef } from "./repoViewData.js";
 import { findingsOf, fixPrompt, reviewSummary, type Review, type ReviewedPull } from "./reviewFindings.js";
 import type { ReviewHost } from "./reviewPullRequest.js";
 import { ReviewWatcher, type WatchedBranch } from "./reviewWatch.js";
-import { loadGitApi, type ApiRepository } from "./vscodeGit.js";
+import { HeadFollower, loadGitApi, type ApiRepository } from "./vscodeGit.js";
 
 const SEEN_KEY = "andromity.reviewWatch.seen.v1";
 const SETTING = "pullRequest.reviewNotifications";
@@ -18,27 +18,16 @@ const FIX = "Fix with Andromity";
 const SHOW = "Show";
 const fetchImpl: FetchLike = (url, init) => fetch(url, init) as unknown as Promise<HttpResponse>;
 
-type WatchedRepository = ApiRepository & { state: ApiRepository["state"] & { onDidChange?: vscode.Event<void> } };
-
 function watchedBranch(repo: ApiRepository): WatchedBranch | null {
   const head = repo.state.HEAD;
-  const branch = head?.name;
-  if (!branch) return null;
-  const remotes = repo.state.remotes;
-  const github = (name?: string) => {
-    const remote = remotes.find((entry) => entry.name === name);
-    const parsed = parseRemoteUrl(remote?.fetchUrl || remote?.pushUrl);
-    return parsed?.kind === "github" ? { owner: parsed.owner, repo: parsed.repo } : null;
-  };
-  const origin = github("origin");
-  // A new branch often tracks the branch it started from, which is not where it is pushed.
-  const pushedTo = (head.upstream?.name === branch ? github(head.upstream.remote) : null) ?? origin ?? github(remotes[0]?.name);
+  if (!head?.name) return null;
+  const pushedTo = pushRepository(repo.state);
   const repos: RepoRef[] = [];
-  for (const entry of [github("upstream"), origin, pushedTo, github(remotes[0]?.name)]) {
+  for (const entry of [githubRemote(repo.state, "upstream"), githubRemote(repo.state, "origin"), pushedTo]) {
     if (entry && !repos.some((known) => known.owner === entry.owner && known.repo === entry.repo)) repos.push(entry);
   }
   if (!repos.length) return null;
-  return { root: repo.rootUri.fsPath, branch, commit: head.commit ?? null, repos, localOwner: pushedTo?.owner ?? null };
+  return { root: repo.rootUri.fsPath, branch: head.name, commit: head.commit ?? null, repos, localOwner: pushedTo?.owner ?? null };
 }
 
 export interface ReviewNotificationDeps {
@@ -48,24 +37,15 @@ export interface ReviewNotificationDeps {
 
 export function watchForReviews(context: vscode.ExtensionContext, deps: ReviewNotificationDeps): vscode.Disposable {
   const disposables: vscode.Disposable[] = [];
-  const followed = new WeakSet<object>();
+  const heads = new HeadFollower(() => watcher.changed());
+  disposables.push(heads);
 
   const enabled = () => vscode.workspace.getConfiguration("andromity").get<boolean>(SETTING, true) === true && !currentAirGap().enabled;
 
   const branches = async (): Promise<WatchedBranch[]> => {
     const git = await loadGitApi();
     if ("problem" in git) return [];
-    for (const repo of git.api.repositories as WatchedRepository[]) {
-      if (followed.has(repo) || !repo.state.onDidChange) continue;
-      followed.add(repo);
-      let position = `${repo.state.HEAD?.name}\n${repo.state.HEAD?.commit}`;
-      disposables.push(repo.state.onDidChange(() => {
-        const now = `${repo.state.HEAD?.name}\n${repo.state.HEAD?.commit}`;
-        if (now === position) return;
-        position = now;
-        watcher.changed();
-      }));
-    }
+    heads.follow(git.api.repositories);
     return git.api.repositories.map(watchedBranch).filter((entry): entry is WatchedBranch => !!entry);
   };
 

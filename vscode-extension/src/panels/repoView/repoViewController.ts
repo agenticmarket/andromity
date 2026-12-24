@@ -167,6 +167,8 @@ export class RepoViewController {
   private forYouOverlap = 0;
   private starting: Promise<void> | null = null;
   private readonly reviewedHere = new Set<string>();
+  /** The branch name `branch` was read for. */
+  private branchRead: string | null = null;
   private readonly readSeverities = new WeakMap<object, Record<string, Severity>>();
 
   constructor(private readonly deps: RepoViewDeps) {}
@@ -454,13 +456,14 @@ export class RepoViewController {
     if (!Array.isArray(repos)) return;
     for (const choice of this.choices) {
       const now = choice.root === null ? undefined : repos.find((repo) => repo.root === choice.root);
-      if (now) choice.branch = now.branch;
+      if (now) Object.assign(choice, { branch: now.branch, localOwner: now.localOwner });
     }
   }
 
   private async loadBranch(): Promise<void> {
     const repo = this.current;
     const name = repo?.branch;
+    this.branchRead = name ?? null;
     if (!repo || !name || !/^[A-Za-z0-9._/-]{1,200}$/.test(name)) {
       this.branch = null;
       return;
@@ -474,7 +477,9 @@ export class RepoViewController {
       });
       if (repo === this.current) this.branch = { name, number: match?.number ?? null };
     } catch {
-      if (repo === this.current) this.branch = { name, number: null };
+      if (repo !== this.current) return;
+      this.branch = { name, number: null };
+      this.branchRead = null;
     }
   }
 
@@ -596,7 +601,7 @@ export class RepoViewController {
     if (this.status !== "ready" || this.updatedAt === null) return;
     const stale = this.deps.now() - this.updatedAt >= REFRESH_AFTER_MS;
     if (!stale) await this.refreshBranches();
-    if (stale || (this.branch && this.current?.branch !== this.branch.name)) await this.reload(true);
+    if (stale || (this.current?.branch ?? null) !== this.branchRead) await this.reload(true);
   }
 
   async chooseRepository(): Promise<void> {
@@ -692,6 +697,8 @@ export class RepoViewController {
     this.busy.add("fix");
     try {
       await this.refreshBranches();
+      if (repo.branch !== this.branchRead) await this.loadBranch();
+      if (repo.branch && this.branchRead === null) return this.deps.notify("GitHub couldn't be reached to find this branch's pull request. Try again.");
       if (this.branch?.number !== detail.number || this.branch.name !== repo.branch) {
         return this.deps.notify(`Check out the branch of pull request #${detail.number} first, so the fixes go to the right place.`);
       }
