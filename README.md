@@ -6,7 +6,7 @@
   **The open-source coding agent that shows you exactly what it did. Waterfall, Fingerprint and Blast radius trace every model call, file read, edit and command. Bring your own key.**
 
   [![VS Code Marketplace](https://img.shields.io/badge/VS_Marketplace-v0.2.26-blueviolet?logo=visualstudiocode)](https://marketplace.visualstudio.com/items?itemName=agenticmarket.andromity-agent)
-  [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white)](https://discord.gg/taPJSNy4)
+  [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white)](https://discord.gg/jcWWmPQuXp)
   [![PyPI](https://img.shields.io/pypi/v/andromity)](https://pypi.org/project/andromity/)
   [![GitHub Stars](https://img.shields.io/github/stars/agenticmarket/andromity?style=social)](https://github.com/agenticmarket/andromity)
   ![Python](https://img.shields.io/badge/python-3.11+-blue)
@@ -228,7 +228,7 @@ Yes. Connect apps such as Notion, Linear, Gmail or Stripe in one click from Sett
 
 Are you building an open-source project, university coursework, or commercial application using Andromity?
 
-- **Showcase Your Work:** Tag your project or PR with **`#BuiltWithAndromity`** on X (Twitter) or drop it in the `#showcase` channel on [Discord](https://discord.gg/taPJSNy4).
+- **Showcase Your Work:** Tag your project or PR with **`#BuiltWithAndromity`** on X (Twitter) or drop it in the `#showcase` channel on [Discord](https://discord.gg/jcWWmPQuXp).
 - **Get Featured:** Top community projects and contributions are spotlighted on [agenticmarket.dev](https://agenticmarket.dev) and receive official ecosystem contributor recognition and goodies.
 - **Community Hackathons:** Stay tuned in Discord for global community hackathons benefiting open-source developers worldwide.
 
@@ -238,7 +238,7 @@ Are you building an open-source project, university coursework, or commercial ap
 
 Join our growing community of autonomous AI developers, students, and engineers:
 
-- **Discord:** [Join the Andromity Community Discord](https://discord.gg/taPJSNy4) for live discussions, local Ollama setups, prompt engineering, and MCP skill sharing.
+- **Discord:** [Join the Andromity Community Discord](https://discord.gg/jcWWmPQuXp) for live discussions, local Ollama setups, prompt engineering, and MCP skill sharing.
 - **Skills & MCP Hub:** Discover and publish community agent skills, custom prompts, and MCP tool servers on [AgenticMarket](https://agenticmarket.dev).
 
 ⭐ **Loved the Live Waterfall profiler or saved hours debugging?** Consider giving Andromity a star on GitHub — it helps more developers discover free, open-source AI tooling!
