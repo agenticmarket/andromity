@@ -558,7 +558,7 @@ ${state.actionRail === true ? getActionRailHtml() : ""}
                 <span class="provider-chip-name">Google</span>
                 <span class="provider-chip-badge">Gemini</span>
               </button>
-              <button class="onboarding-provider-chip" data-provider="openrouter" data-model="anthropic/claude-3.7-sonnet" data-portal="https://openrouter.ai/keys" data-name="OpenRouter">
+              <button class="onboarding-provider-chip" data-provider="openrouter" data-model="~anthropic/claude-sonnet-latest" data-portal="https://openrouter.ai/keys" data-name="OpenRouter">
                 <span class="provider-chip-name">OpenRouter</span>
                 <span class="provider-chip-badge">Model catalog</span>
               </button>

@@ -8,6 +8,7 @@ import {
   askPrompt, httpsUrl, issueMaterial, line, prMaterial, readFiles, readIssueDetail, readPrDetail, readSearch, searchQuery,
   type ChangedFile, type IssueDetail, type ItemKind, type ListItem, type PrDetail, type RepoRef, type SortOrder,
 } from "../../integrations/pullRequest/repoViewData.js";
+import { fixPrompt, severityOf, threadFinding, type Severity } from "../../integrations/pullRequest/reviewFindings.js";
 
 export type EmptyKind = "airgap" | "nogit" | "norepo" | "noremote" | "otherhost" | "signedout" | "notfound" | "sso" | "oauth" | "ratelimit" | "offline" | "error";
 
@@ -86,7 +87,14 @@ export interface RepoViewState {
   updatedAt: number | null;
   model: string;
   suggestions: Record<ItemKind, string[]>;
+  /** How severe each review thread of the open pull request calls itself, by the thread's id. */
+  severities: Record<string, Severity>;
+  /** Whether to mention that reviews can also run on their own. */
+  autoReviews: boolean;
 }
+
+export const AUTO_REVIEWS_URL = "https://andromity.com";
+const OWN_REVIEWER = /^andromityai(\[bot\])?$/i;
 
 const REFRESH_AFTER_MS = 60_000;
 const QUESTION_MAX = 4000;
@@ -158,6 +166,10 @@ export class RepoViewController {
   private loadedKey: ListKey | null = null;
   private forYouOverlap = 0;
   private starting: Promise<void> | null = null;
+  private readonly reviewedHere = new Set<string>();
+  /** The branch name `branch` was read for. */
+  private branchRead: string | null = null;
+  private readonly readSeverities = new WeakMap<object, Record<string, Severity>>();
 
   constructor(private readonly deps: RepoViewDeps) {}
 
@@ -195,7 +207,36 @@ export class RepoViewController {
       updatedAt: this.updatedAt,
       model: this.deps.host.modelLabel?.() || "the chat's model",
       suggestions: ASK_SUGGESTIONS,
+      severities: this.severities(),
+      autoReviews: this.mentionsAutoReviews(),
     };
+  }
+
+  private severities(): Record<string, Severity> {
+    const detail = this.currentDetail();
+    if (!detail || !("threads" in detail)) return {};
+    const read = this.readSeverities.get(detail);
+    if (read) return read;
+    const result: Record<string, Severity> = Object.create(null);
+    this.readSeverities.set(detail, result);
+    for (const thread of detail.threads) {
+      const severity = thread.id && thread.comments.length ? severityOf(thread.comments[0].body) : null;
+      if (thread.id && severity) result[thread.id] = severity;
+    }
+    return result;
+  }
+
+  /** Only where pull requests are the topic, and not once such reviews are seen to run here. */
+  private mentionsAutoReviews(): boolean {
+    if (this.deps.airGap()) return false;
+    if (this.status === "empty") return this.empty?.kind === "signedout";
+    if (this.status !== "ready" || this.kind !== "pr") return false;
+    const detail = this.detail;
+    if (detail && "threads" in detail && this.sameRepo(this.detailRepo)) {
+      const authors = [...detail.reviews.map((entry) => entry.author), ...detail.threads.flatMap((thread) => thread.comments.map((entry) => entry.author)), ...detail.conversation.map((entry) => entry.author)];
+      if (authors.some((author) => OWN_REVIEWER.test(author))) this.reviewedHere.add(`${this.detailRepo?.owner}/${this.detailRepo?.repo}`);
+    }
+    return !this.reviewedHere.has(`${this.current?.owner}/${this.current?.repo}`);
   }
 
   private sameRepo(ref: RepoRef | null): boolean {
@@ -332,6 +373,7 @@ export class RepoViewController {
       }
       await this.loadList(seq);
       if (seq !== this.listSeq) return;
+      await this.refreshBranches();
       await this.loadBranch();
       this.status = "ready";
       this.empty = null;
@@ -408,19 +450,36 @@ export class RepoViewController {
     this.loadedKey = key;
   }
 
+  /** The branches checked out now; they change while the view is open. */
+  private async refreshBranches(): Promise<void> {
+    const repos = await this.deps.repositories();
+    if (!Array.isArray(repos)) return;
+    for (const choice of this.choices) {
+      const now = choice.root === null ? undefined : repos.find((repo) => repo.root === choice.root);
+      if (now) Object.assign(choice, { branch: now.branch, localOwner: now.localOwner });
+    }
+  }
+
   private async loadBranch(): Promise<void> {
     const repo = this.current;
     const name = repo?.branch;
-    if (!repo || !name || !/^[A-Za-z0-9._/-]{1,200}$/.test(name)) {
+    this.branchRead = name ?? null;
+    if (!repo || !name || name.length > 250) {
       this.branch = null;
       return;
     }
     try {
       const pulls = readBranchPulls(await this.client!.graphql(BRANCH_QUERY, { owner: repo.owner, repo: repo.repo, head: name }), repo);
-      const match = pulls.find((item) => item.headRef === name && (!item.crossRepository || !repo.localOwner || item.headOwner?.toLowerCase() === repo.localOwner.toLowerCase()));
-      this.branch = { name, number: match?.number ?? null };
+      const mine = repo.localOwner?.toLowerCase();
+      const match = pulls.find((item) => {
+        const owner = item.headOwner ?? (item.crossRepository ? null : repo.owner);
+        return item.headRef === line(name, 255) && (!mine || owner?.toLowerCase() === mine);
+      });
+      if (repo === this.current) this.branch = { name, number: match?.number ?? null };
     } catch {
+      if (repo !== this.current) return;
       this.branch = { name, number: null };
+      this.branchRead = null;
     }
   }
 
@@ -539,7 +598,10 @@ export class RepoViewController {
 
   /** Called when the view becomes visible again; reloads only when the data is a minute old. */
   async returned(): Promise<void> {
-    if (this.status === "ready" && this.updatedAt !== null && this.deps.now() - this.updatedAt >= REFRESH_AFTER_MS) await this.reload(true);
+    if (this.status !== "ready" || this.updatedAt === null) return;
+    const stale = this.deps.now() - this.updatedAt >= REFRESH_AFTER_MS;
+    if (!stale) await this.refreshBranches();
+    if (stale || (this.current?.branch ?? null) !== this.branchRead) await this.reload(true);
   }
 
   async chooseRepository(): Promise<void> {
@@ -616,6 +678,33 @@ export class RepoViewController {
       this.deps.notify(why);
     } finally {
       this.busy.delete(`review:${item.number}`);
+    }
+  }
+
+  async openAutoReviews(): Promise<void> {
+    this.deps.track("prv_auto_reviews");
+    await this.deps.openExternal(AUTO_REVIEWS_URL);
+  }
+
+  /** Offers a fix for review threads of the pull request that is checked out here, as a prompt the user sends. */
+  async fix(number: unknown, threads: unknown): Promise<void> {
+    const detail = this.item(number);
+    const repo = this.current;
+    if (!detail || !("threads" in detail) || !repo || !this.deps.host.offerPrompt || !Array.isArray(threads) || this.busy.has("fix")) return;
+    const wanted = new Set(threads.filter((id): id is string => typeof id === "string"));
+    const findings = detail.threads.filter((thread) => thread.id && wanted.has(thread.id) && !thread.resolved).map(threadFinding);
+    if (!findings.length) return;
+    this.busy.add("fix");
+    try {
+      await this.refreshBranches();
+      if (repo.branch !== this.branchRead) await this.loadBranch();
+      if (repo.branch && this.branchRead === null) return this.deps.notify("GitHub couldn't be reached to find this branch's pull request. Try again.");
+      if (this.branch?.number !== detail.number || this.branch.name !== repo.branch) {
+        return this.deps.notify(`Check out the branch of pull request #${detail.number} first, so the fixes go to the right place.`);
+      }
+      if (await this.deps.host.offerPrompt(fixPrompt(repo, detail.number, findings), `Fix review of #${detail.number}`, repo.root)) this.deps.track("prv_fix");
+    } finally {
+      this.busy.delete("fix");
     }
   }
 

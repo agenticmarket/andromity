@@ -7,7 +7,7 @@ const ICONS: Record<string, string> = {
   "git-merge": "eafe", "comment": "ea6b", "comment-discussion": "eac7", "close": "ea76", "error": "ea87", "pass-filled": "ebb3",
   "refresh": "eb37", "search": "ea6d", "link-external": "eb14", "sparkle": "ec10", "account": "eb99", "shield": "eb53", "clock": "ea82",
   "git-branch": "ec6f", "chevron-down": "eab4", "repo": "ea62", "warning": "ea6c", "lock": "ea75", "copy": "ebcc", "ellipsis": "ea7c",
-  "circle-slash": "eabd", "organization": "ea7e", "debug-disconnect": "ead0",
+  "circle-slash": "eabd", "organization": "ea7e", "debug-disconnect": "ead0", "wrench": "eb65",
 };
 
 function iconCss(): string {
@@ -56,6 +56,10 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .filters select { margin-left: auto; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border, transparent); border-radius: 4px; padding: 2px 4px; font-size: 12px; }
 .banner { margin: 10px 12px 0; padding: 8px 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--vscode-focusBorder) 45%, transparent); background: color-mix(in srgb, var(--vscode-focusBorder) 10%, transparent); font-size: 12.5px; display: flex; gap: 8px; align-items: center; }
 .banner code { font-family: var(--vscode-editor-font-family); font-size: 12px; }
+.th .fix { margin-left: auto; white-space: nowrap; }
+.fixall { margin-bottom: 12px; }
+.auto { margin: 0; padding: 8px 12px; }
+.side .auto { border-top: 1px solid var(--vscode-panel-border); }
 .link { color: var(--vscode-textLink-foreground); cursor: pointer; background: none; border: none; padding: 0; text-decoration: underline; }
 .banner .link { margin-left: auto; white-space: nowrap; }
 .list { flex: 1; overflow: auto; padding: 4px 0 12px; }

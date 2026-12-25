@@ -2,7 +2,7 @@
   "name": "andromity-agent",
   "displayName": "Andromity: Free AI Coding Agent for VS Code",
   "description": "Free, open-source AI coding agent and an alternative to Cline, Kilo Code, Claude Code and Cursor, with agent observability that shows exactly what it did: a live Waterfall, Fingerprint and Blast radius of every model call, file edit and command. Use DeepSeek V4, GLM 5.3, Kimi K3, Qwen, Claude Opus 5.5, GPT-6, Gemini 4 or Grok with your own keys, OpenRouter or free local Ollama. MCP, subagents, diffs and undo.",
-  "version": "0.2.28",
+  "version": "0.2.29",
   "publisher": "agenticmarket",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -828,6 +828,12 @@
           "type": "boolean",
           "default": true,
           "description": "Draft the pull request description with your selected model. Turn off for projects that do not accept AI-written pull request text. The commit message is still drafted."
+        },
+        "andromity.pullRequest.reviewNotifications": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "Show a notification when a review arrives on the open pull request of the branch you have checked out. GitHub is only checked while you are signed in to GitHub in VS Code and this window has focus."
         },
         "andromity.pullRequest.sizeWarningLines": {
           "type": "number",

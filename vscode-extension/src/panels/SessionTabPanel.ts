@@ -51,7 +51,7 @@ export class SessionTabPanel {
   private _sessionId: string;
   private _sessionName: string;
   private _currentMode: string = "safe";
-  private _currentModel: string = "anthropic/claude-3.7-sonnet";
+  private _currentModel: string = "~anthropic/claude-sonnet-latest";
   private _currentProvider: string = "openrouter";
   private _currentProfile: string = "builder";
   private _currentReasoning: string = "medium";
@@ -770,7 +770,7 @@ export class SessionTabPanel {
             editorContext,
             message.attachContext !== false
           );
-          const cleanModel = (message.model || this._currentModel || "").replace(/^~+/, "");
+          const cleanModel = message.model || this._currentModel || "";
           await this._rpcClient.call("agent.prompt", {
             session_id: this._sessionId,
             prompt: promptText,
@@ -906,7 +906,7 @@ export class SessionTabPanel {
           const msg = "The plan has been approved by the user. Proceed with execution of the todos in order." +
             (message.feedback ? ` User note: ${message.feedback}` : "");
           const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-          const cleanModel = (this._currentModel || "").replace(/^~+/, "");
+          const cleanModel = this._currentModel || "";
           await this._rpcClient.call("agent.prompt", {
             session_id: this._sessionId,
             prompt: msg,
@@ -934,7 +934,7 @@ export class SessionTabPanel {
           const msg = "The plan was rejected by the user. Please revise the plan and present a new one." +
             (message.feedback ? ` User reason: ${message.feedback}` : "");
           const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-          const cleanModel = (this._currentModel || "").replace(/^~+/, "");
+          const cleanModel = this._currentModel || "";
           await this._rpcClient.call("agent.prompt", {
             session_id: this._sessionId,
             prompt: msg,
@@ -1166,7 +1166,7 @@ export class SessionTabPanel {
         this._panel.title = sessionData.name;
       }
 
-      this._currentModel = sessionData?.model || configData?.default_model || "anthropic/claude-3.7-sonnet";
+      this._currentModel = sessionData?.model || configData?.default_model || "~anthropic/claude-sonnet-latest";
       this._currentProvider = sessionData?.provider || configData?.default_provider || "openrouter";
       this._currentMode = sessionData?.permission_mode || sessionData?.mode || configData?.permission_mode || "safe";
       this._currentProfile = sessionData?.profile || configData?.default_profile || "builder";

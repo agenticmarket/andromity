@@ -2,8 +2,8 @@ import * as vscode from "vscode";
 import { currentAirGap } from "../airgapState.js";
 import { recordFeatureUse } from "../telemetry/featureUsage.js";
 import { GitHubClient, type FetchLike, type HttpResponse } from "../integrations/pullRequest/github.js";
-import { parseRemoteUrl } from "../integrations/pullRequest/remotes.js";
-import { loadGitApi } from "../integrations/pullRequest/vscodeGit.js";
+import { parseRemoteUrl, pushRepository } from "../integrations/pullRequest/remotes.js";
+import { HeadFollower, loadGitApi } from "../integrations/pullRequest/vscodeGit.js";
 import { errorText, startReview, type ReviewHost } from "../integrations/pullRequest/reviewPullRequest.js";
 import { itemFromUrl, type ItemKind, type RepoRef } from "../integrations/pullRequest/repoViewData.js";
 import { RepoViewController, type RepoChoice, type EmptyKind } from "./repoView/repoViewController.js";
@@ -21,18 +21,18 @@ async function githubClient(mode: "silent" | "ask" | "choose"): Promise<GitHubCl
   }
 }
 
-async function workspaceRepositories(): Promise<RepoChoice[] | { problem: EmptyKind; host?: string }> {
+async function workspaceRepositories(heads: HeadFollower): Promise<RepoChoice[] | { problem: EmptyKind; host?: string }> {
   const git = await loadGitApi();
   if ("problem" in git) return { problem: "nogit" };
   const repos = git.api.repositories;
   if (!repos.length) return { problem: "norepo" };
+  heads.follow(repos);
   const choices: RepoChoice[] = [];
   let otherHost: string | null = null;
   for (const repo of repos) {
     const remotes = repo.state.remotes;
     const ordered = [remotes.find((r) => r.name === "upstream"), remotes.find((r) => r.name === "origin"), ...remotes].filter((r): r is NonNullable<typeof r> => !!r);
-    const origin = remotes.find((r) => r.name === "origin");
-    const originParsed = parseRemoteUrl(origin?.fetchUrl || origin?.pushUrl);
+    const pushedTo = pushRepository(repo.state);
     for (const remote of ordered) {
       const parsed = parseRemoteUrl(remote.fetchUrl || remote.pushUrl);
       if (!parsed) continue;
@@ -44,7 +44,7 @@ async function workspaceRepositories(): Promise<RepoChoice[] | { problem: EmptyK
       choices.push({
         owner: parsed.owner, repo: parsed.repo, label: `${parsed.owner}/${parsed.repo}`,
         root: repo.rootUri.fsPath, branch: repo.state.HEAD?.name ?? null,
-        localOwner: originParsed?.kind === "github" ? originParsed.owner : parsed.owner,
+        localOwner: pushedTo?.owner ?? parsed.owner,
       });
     }
   }
@@ -61,7 +61,7 @@ export class RepoViewPanel {
   private ready = false;
   private queued: (() => Promise<void>) | null = null;
 
-  static show(extensionUri: vscode.Uri, host: ReviewHost, focus?: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask" }): RepoViewPanel {
+  static show(extensionUri: vscode.Uri, host: ReviewHost, focus?: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask"; tab?: "conversation" }): RepoViewPanel {
     const existing = RepoViewPanel.current;
     if (existing) {
       existing.panel.reveal();
@@ -83,11 +83,13 @@ export class RepoViewPanel {
     return RepoViewPanel.current;
   }
 
-  private constructor(private readonly panel: vscode.WebviewPanel, extensionUri: vscode.Uri, host: ReviewHost, focus?: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask" }) {
+  private constructor(private readonly panel: vscode.WebviewPanel, extensionUri: vscode.Uri, host: ReviewHost, focus?: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask"; tab?: "conversation" }) {
+    const heads = new HeadFollower(() => { if (this.panel.visible !== false) void this.controller.returned(); });
+    this.disposables.push(heads);
     this.controller = new RepoViewController({
       post: (message) => { void this.panel.webview.postMessage(message); },
       github: githubClient,
-      repositories: workspaceRepositories,
+      repositories: () => workspaceRepositories(heads),
       pickRepository: async (choices, current) => {
         const pick = await vscode.window.showQuickPick(choices.map((choice) => ({ label: choice.label, description: choice === current ? "shown now" : choice.root ?? "", choice })), { placeHolder: "Which repository?" });
         return pick?.choice ?? null;
@@ -110,7 +112,7 @@ export class RepoViewPanel {
     panel.webview.onDidReceiveMessage((message) => { void this.handle(message); }, null, this.disposables);
   }
 
-  private async focus(target: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask" }): Promise<void> {
+  private async focus(target: RepoRef & { kind: ItemKind; number: number; sheet?: "review" | "ask"; tab?: "conversation" }): Promise<void> {
     if (!this.ready) {
       this.queued = () => this.focus(target);
       return;
@@ -120,6 +122,7 @@ export class RepoViewPanel {
       void vscode.window.showInformationMessage(`#${target.number} isn't in a repository open in this window, or this GitHub sign-in can't see it.`);
       return;
     }
+    if (target.tab) void this.panel.webview.postMessage({ type: "open_tab", tab: target.tab, number: target.number });
     if (target.sheet) void this.panel.webview.postMessage({ type: "open_sheet", sheet: target.sheet, number: target.number });
   }
 
@@ -156,6 +159,8 @@ export class RepoViewPanel {
       case "open_check": return c.openCheck(message.number, message.index);
       case "review": return c.review(message.number, message.focus);
       case "ask": return c.ask(message.number, message.question);
+      case "fix": return c.fix(message.number, message.threads);
+      case "auto_reviews": return c.openAutoReviews();
       default: return;
     }
   }

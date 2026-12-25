@@ -178,6 +178,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
    *  fires more than once per window load. Cleared on explicit session switch. */
   private _freshSessionId: string | undefined;
   private _creatingSession: Promise<string | null> | null = null;
+  /** The chat a prompt was offered in. Start-up keeps it open instead of the last session. */
+  private _offeredSessionId: string | undefined;
+  private _openingOffer: Promise<string | null> | null = null;
 
   private _boundClient: RpcClient | null = null;
   private _rpcDisposables: Array<() => void> = [];
@@ -805,7 +808,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         title: title || "",
         project_path: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         profile: this._currentProfile,
-        model: (this._currentModel || "").replace(/^~+/, ""),
+        model: this._currentModel || "",
         provider: this._currentProvider,
         mode: this._currentMode,
         reasoning_effort: this._currentReasoning,
@@ -1472,6 +1475,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         void this.fetchAndPostSessions();
         await this.sendPromptFromExternal(prompt, undefined, { taskName, targetSessionId: created.id, forkSessionIfBusy: false });
       },
+      offerPrompt: (prompt, taskName, root) => this._offerPrompt(prompt, taskName, root),
       reviewIn: async (sessionId) => {
         const sid = sessionId || this._currentSessionId;
         if (!sid) return null;
@@ -1496,6 +1500,71 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       },
       modelLabel: () => this._currentModel || "the chat's model",
     };
+  }
+
+  /** Puts a prompt in the box of a blank chat. The user reads it, changes it and sends it, or doesn't. */
+  private async _offerPrompt(prompt: string, taskName: string, root?: string | null): Promise<boolean> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    const holds = (outer: string, inner: string) => {
+      const relative = path.relative(outer, inner);
+      return relative === "" || (relative.split(/[\\/]/)[0] !== ".." && !path.isAbsolute(relative));
+    };
+    if (root && folder && !holds(folder.uri.fsPath, root) && !holds(root, folder.uri.fsPath)) {
+      vscode.window.showInformationMessage(`Chats work in this window's first folder, ${path.basename(folder.uri.fsPath)}. Open ${path.basename(root)} in its own window to fix this review there.`);
+      return false;
+    }
+    const opening = this._openForOffer(taskName);
+    this._openingOffer = opening;
+    let sessionId: string | null;
+    try {
+      sessionId = await opening;
+    } finally {
+      if (this._openingOffer === opening) this._openingOffer = null;
+    }
+    if (!sessionId || !this._view) {
+      vscode.window.showWarningMessage("Andromity is still starting. Try again in a moment.");
+      return false;
+    }
+    this._postToWebview({ type: "offer_prompt", prompt, sessionId });
+    return true;
+  }
+
+  private async _openForOffer(taskName: string): Promise<string | null> {
+    await vscode.commands.executeCommand("andromity.chatView.focus");
+    for (let i = 0; i < 20 && !this._view; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    await this._whenWebviewReady();
+    return this._view && this._webviewReady && this._rpcClient ? this._blankSession(taskName) : null;
+  }
+
+  /** The chat that is open when nothing was said in it yet, otherwise a new one. */
+  private async _blankSession(name: string): Promise<string | null> {
+    if (this._creatingSession) await this._creatingSession.catch(() => null);
+    if (!this._rpcClient) return null;
+    const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const open = this._currentSessionId;
+    if (open && !this._runningSessions.has(open) && !this._pendingExternal.has(open)) {
+      const current = await this._rpcClient.call<any>("session.get", { session_id: open, project_path: workspaceFolder }).catch(() => null);
+      if (open === this._currentSessionId && Array.isArray(current?.messages) && !current.messages.length && !current.external_review) {
+        this._offeredSessionId = open;
+        return open;
+      }
+    }
+    if (this._creatingSession) return this._creatingSession.catch(() => null);
+    this._creatingSession = (async () => {
+      const created = await this._rpcClient!.call<SessionInfo>("session.create", { name, project_path: workspaceFolder }).catch(() => null);
+      if (!created?.id) return null;
+      this._sessionNames.set(created.id, created.name || name);
+      this._offeredSessionId = created.id;
+      this.setCurrentSessionId(created.id);
+      void this.fetchAndPostSessions();
+      void vscode.commands.executeCommand("andromity.refreshSessions");
+      return created.id;
+    })();
+    try {
+      return await this._creatingSession;
+    } finally {
+      this._creatingSession = null;
+    }
   }
 
   /** Opens Changes Review on the latest turn with the Create pull request form. */
@@ -2445,7 +2514,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         ? configData.pinned_models
         : [
             { id: "auto", provider: "andromity", name: "Andromity Auto" },
-            { id: "anthropic/claude-3.7-sonnet", provider: "openrouter", name: "Claude 3.7 Sonnet" },
+            { id: "~anthropic/claude-sonnet-latest", provider: "openrouter", name: "Claude Sonnet (latest)" },
           ];
       this._currentProvider = configData?.default_provider || "andromity";
       this._currentModel = configData?.default_model || "auto";
@@ -2464,7 +2533,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           .getConfiguration("andromity")
           .get<string>("startupSession", "last");
 
-        if (startupMode === "fresh") {
+        if (this._openingOffer) await this._openingOffer.catch(() => null);
+        const offered = this._offeredSessionId;
+        this._offeredSessionId = undefined;
+        if (offered && offered === this._currentSessionId) {
+          this._persistLastActiveSession();
+          await this._loadSession(offered);
+        } else if (startupMode === "fresh") {
           // "fresh" mode: start on an empty conversation; previous sessions
           // remain accessible in the history drawer.
           // Reuse session if already created this reload cycle or if an empty session exists
@@ -2871,7 +2946,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             this._persistLastActiveSession();
           }
 
-          const cleanModel = (message.model || this._currentModel || "").replace(/^~+/, "");
+          const cleanModel = message.model || this._currentModel || "";
           const activeSid = targetSessionId || this._currentSessionId;
           if (activeSid) {
             this._runningSessions.add(activeSid);

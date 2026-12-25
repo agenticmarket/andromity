@@ -15,7 +15,7 @@ from andromity.core.events import (
     ToolCallDelta, ToolCallEnd, ToolCallStart, ToolResult
 )
 from andromity.core.profiles import subagent_safety
-from andromity.core.provider import stream_completion
+from andromity.core.provider import own_reasoning, stream_completion
 from andromity.core.session import Session
 from andromity.core.subagent_config import SubAgentConfigManager, SubAgentRoleConfig
 from andromity.core.tools import CORE_TOOLS, execute_tool_async
@@ -482,6 +482,7 @@ class SubAgent:
             pending_tool_calls: Dict[str, Dict[str, str]] = {}
             tool_calls_to_execute: List[Dict[str, Any]] = []
             assistant_content = ""
+            assistant_thinking = ""
             last_usage = None
 
             stream_kwargs: Dict[str, Any] = {
@@ -493,6 +494,7 @@ class SubAgent:
 
             msgs = [
                 {k: v for k, v in m.items() if k in ("role", "content", "tool_calls", "name", "tool_call_id")}
+                | ({"reasoning_content": own} if (own := own_reasoning(m)) else {})
                 for m in self.session.messages
             ]
 
@@ -506,6 +508,7 @@ class SubAgent:
                         event = replace(event, tool_id=call_ids.map(event.tool_id))
                     events_accum.append(event)
                     if isinstance(event, ThinkingDelta):
+                        assistant_thinking += event.text
                         self._notify_progress(event_type="thinking", detail="Thinking...")
                     elif isinstance(event, TextDelta):
                         assistant_content += event.text
@@ -571,6 +574,8 @@ class SubAgent:
                 "assistant",
                 content=assistant_content if assistant_content else None,
                 tool_calls=tool_calls_to_execute if tool_calls_to_execute else None,
+                thinking=assistant_thinking or None,
+                model=model_id,
             )
 
             if not tool_calls_to_execute:
