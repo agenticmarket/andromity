@@ -34,6 +34,19 @@ export function cleanText(raw) {
   return raw.replace(/\r\n?/g, '\n').trim().replace(SECRET_PATTERN, '[removed]');
 }
 
+/** The address a client adds as the last line of a note. */
+const CONTACT_LINE = /(?:^|\n\n)Email: [^\s@:/]{1,64}@[^\s@:/]{1,255}$/;
+
+/** A key on that line stands on its own; inside a word, as in `risk-management`, it is part of the address. */
+const CONTACT_SECRET = new RegExp(`(?<![A-Za-z0-9])(?:${SECRET_PATTERN.source})`, 'g');
+
+/** Cleans a note and its contact line, so an ordinary address is stored as typed. */
+function cleanNote(raw) {
+  const note = raw.replace(/\r\n?/g, '\n').trim();
+  const contact = CONTACT_LINE.exec(note)?.[0] ?? '';
+  return cleanText(note.slice(0, note.length - contact.length)) + contact.replace(CONTACT_SECRET, '[removed]');
+}
+
 /** The client, OS family, version and Cloudflare country stored with a submission. Unknown values fall back. */
 export function clientFields(input, cfCountry) {
   const text = (value) => (typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '');
@@ -65,7 +78,7 @@ export function cleanFeedback(input, cfCountry) {
   }
   const rawMessage = hasSentiment && (input.message === undefined || input.message === null) ? '' : input.message;
   if (typeof rawMessage !== 'string') return { error: 'message must be a string' };
-  const message = cleanText(rawMessage);
+  const message = cleanNote(rawMessage);
   if (!message && !hasSentiment) return { error: 'message is required' };
   if (message.length > MAX_MESSAGE_LENGTH) return { error: `message is longer than ${MAX_MESSAGE_LENGTH} characters` };
   return {

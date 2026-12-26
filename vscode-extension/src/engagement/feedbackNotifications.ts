@@ -18,7 +18,7 @@ import {
   reviewUrlFor,
   shareTargets,
 } from "./feedbackPrompt.js";
-import { MAX_FEEDBACK_LENGTH, feedbackPayload, submitFeedback, validateFeedback } from "./feedbackSubmit.js";
+import { MAX_FEEDBACK_LENGTH, cleanEmail, feedbackPayload, submitFeedback, validateFeedback } from "./feedbackSubmit.js";
 import { cleanCheckIn } from "./checkIn.js";
 
 const STATE_KEY = "andromity.engagement";
@@ -36,6 +36,8 @@ export interface CheckInReply {
 
 export class FeedbackNotifications {
   private _showing = false;
+  /** A note whose sending was cancelled at the email step, offered again next time. */
+  private _draft = "";
   /** Shows the check-in card in the chat; false when the chat isn't on screen. */
   private _presentCheckIn: (() => boolean) | null = null;
 
@@ -91,9 +93,9 @@ export class FeedbackNotifications {
     const cleaned = cleanCheckIn(input);
     if ("error" in cleaned) return { type: "checkin_result", ok: false, error: cleaned.error };
     if (currentAirGap().enabled) return { type: "checkin_result", ok: false, error: airGapOffMessage("sending feedback") };
-    const { sentiment, annoyances, message } = cleaned.answer;
+    const { sentiment, annoyances, message, email } = cleaned.answer;
     const payload = {
-      ...feedbackPayload(message, String(this._context.extension.packageJSON.version || ""), process.platform),
+      ...feedbackPayload(message, String(this._context.extension.packageJSON.version || ""), process.platform, email),
       sentiment,
       annoyances,
     };
@@ -102,6 +104,19 @@ export class FeedbackNotifications {
     }
     recordFeatureUse("feedback_checkin_sent");
     await this._write(applyPromptResponse(this._read(), "feedback", "accepted"));
+    return { type: "checkin_result", ok: true };
+  }
+
+  /** Sends the address someone leaves after their check-in answer has been sent. */
+  async sendCheckInEmail(input: { contact_email?: unknown }, submit: typeof submitFeedback = submitFeedback): Promise<CheckInReply> {
+    const contact = cleanEmail(input.contact_email);
+    if ("error" in contact) return { type: "checkin_result", ok: false, error: contact.error };
+    if (!contact.email) return { type: "checkin_result", ok: false, error: "Type your email address first." };
+    if (currentAirGap().enabled) return { type: "checkin_result", ok: false, error: airGapOffMessage("sending feedback") };
+    const version = String(this._context.extension.packageJSON.version || "");
+    if (!(await submit(feedbackPayload("[check-in]", version, process.platform, contact.email)))) {
+      return { type: "checkin_result", ok: false, error: "Your email couldn't be sent right now. Try again in a moment." };
+    }
     return { type: "checkin_result", ok: true };
   }
 
@@ -165,15 +180,41 @@ export class FeedbackNotifications {
       void vscode.window.showInformationMessage(airGapOffMessage("sending feedback"));
       return false;
     }
+    const title = "Send feedback to the Andromity team";
     const message = await vscode.window.showInputBox({
-      title: "Send feedback to the Andromity team",
-      prompt: `What works, what doesn't, what should we build next? Add your email if you'd like a reply. Up to ${MAX_FEEDBACK_LENGTH} characters.`,
+      title,
+      prompt: `What works, what doesn't, what should we build next? Up to ${MAX_FEEDBACK_LENGTH} characters.`,
       placeHolder: "Your feedback",
+      value: this._draft,
       ignoreFocusOut: true,
-      validateInput: validateFeedback,
+      validateInput: (value) => validateFeedback(value),
     });
     if (!message?.trim()) return false;
-    const payload = feedbackPayload(message, String(this._context.extension.packageJSON.version || ""), process.platform);
+    const typed = await vscode.window.showInputBox({
+      title,
+      prompt: "Your email, so we can get back to you. Optional: press Enter to send without it, or Esc to cancel and keep your note.",
+      placeHolder: "you@example.com",
+      ignoreFocusOut: true,
+      validateInput: (value) => {
+        const contact = cleanEmail(value);
+        if ("error" in contact) return contact.error;
+        const invalid = validateFeedback(message, contact.email);
+        return invalid ? `Your note is too long to add this address. ${invalid} Press Esc to shorten it, or leave this empty.` : null;
+      },
+    });
+    if (typed === undefined) {
+      this._draft = message;
+      return false;
+    }
+    if (currentAirGap().enabled) {
+      this._draft = message;
+      void vscode.window.showInformationMessage(airGapOffMessage("sending feedback"));
+      return false;
+    }
+    this._draft = "";
+    const contact = cleanEmail(typed);
+    const email = "email" in contact ? contact.email : "";
+    const payload = feedbackPayload(message, String(this._context.extension.packageJSON.version || ""), process.platform, email);
     const sent = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: "Sending feedback…" },
       () => submitFeedback(payload),
@@ -189,7 +230,7 @@ export class FeedbackNotifications {
     );
     if (choice === issue) {
       recordFeatureUse("feedback_issue_clicked");
-      await vscode.env.clipboard.writeText(payload.message);
+      await vscode.env.clipboard.writeText(message.trim());
       await vscode.env.openExternal(vscode.Uri.parse(FEEDBACK_ISSUE_URL));
       return true;
     }
