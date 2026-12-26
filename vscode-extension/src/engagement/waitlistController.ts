@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import { airGapOffMessage } from "../airgap.js";
 import { currentAirGap } from "../airgapState.js";
 import { recordFeatureUse } from "../telemetry/featureUsage.js";
-import { WAITLIST_HEARD_FROM, WAITLIST_WANTS, cleanWaitlistAnswer, submitWaitlist, waitlistPayload } from "./waitlist.js";
+import { cleanEmail, feedbackPayload, submitFeedback } from "./feedbackSubmit.js";
+import { WAITLIST_HEARD_FROM, WAITLIST_WANTS, cleanWaitlistAnswer, submitWaitlist, waitlistContactNote, waitlistPayload } from "./waitlist.js";
 
 const JOINED_KEY = "andromity.waitlistJoined";
 /** Set once a gateway error has carried the join_waitlist action. Until then no card offers the waitlist. */
@@ -33,6 +34,8 @@ export interface WaitlistReply {
   type: "waitlist_result";
   ok: boolean;
   error?: string;
+  /** Whether the email address was delivered; left out when none was typed. */
+  email_sent?: boolean;
 }
 
 export type WaitlistPageMessage = WaitlistFormMessage | WaitlistReply;
@@ -92,9 +95,9 @@ export class WaitlistController {
     return true;
   }
 
-  join(input: unknown, submit: typeof submitWaitlist = submitWaitlist): Promise<WaitlistReply> {
+  join(input: unknown, submit: typeof submitWaitlist = submitWaitlist, sendNote: typeof submitFeedback = submitFeedback): Promise<WaitlistReply> {
     if (!this._joining) {
-      this._joining = this._join(input, submit).finally(() => {
+      this._joining = this._join(input, submit, sendNote).finally(() => {
         this._joining = null;
       });
     }
@@ -115,10 +118,12 @@ export class WaitlistController {
     });
   }
 
-  private async _join(input: unknown, submit: typeof submitWaitlist): Promise<WaitlistReply> {
+  private async _join(input: unknown, submit: typeof submitWaitlist, sendNote: typeof submitFeedback): Promise<WaitlistReply> {
     if (this.joined()) return { type: "waitlist_result", ok: true };
     const cleaned = cleanWaitlistAnswer(input);
     if ("error" in cleaned) return { type: "waitlist_result", ok: false, error: cleaned.error };
+    const contact = cleanEmail((input as { contact_email?: unknown } | null)?.contact_email);
+    if ("error" in contact) return { type: "waitlist_result", ok: false, error: contact.error };
     if (currentAirGap().enabled) {
       return { type: "waitlist_result", ok: false, error: airGapOffMessage("joining the waitlist") };
     }
@@ -136,7 +141,9 @@ export class WaitlistController {
       // The entry is stored; a lost local flag only means the offer can appear again.
     }
     this._notify();
-    return { type: "waitlist_result", ok: true };
+    if (!contact.email) return { type: "waitlist_result", ok: true };
+    const sent = await sendNote(feedbackPayload(waitlistContactNote(cleaned.answer), version, process.platform, contact.email));
+    return { type: "waitlist_result", ok: true, email_sent: sent };
   }
 
   private _notify(): void {

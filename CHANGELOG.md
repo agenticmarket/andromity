@@ -4,6 +4,12 @@ All notable changes to Andromity are tracked here. We follow semantic versioning
 
 ## [Unreleased]
 
+## [0.2.30] — 2026-12-26
+
+### Added
+- **Leave your email with feedback if you want an answer (VS Code).** Send Feedback, the "How's Andromity working for you?" card and the waitlist form have an optional email field. Nothing is sent unless you type it and press send, it is never copied into a GitHub issue, and it is used only to contact you about your feedback and Andromity. See [TELEMETRY.md](TELEMETRY.md).
+- **Andromity's AI code review in About (VS Code).** Settings → About & Diagnostics and `/about` link [andromity.com](https://andromity.com), a separate, hosted app that reviews pull requests on GitHub. It is free in beta.
+
 ## [0.2.29] — 2026-12-25
 
 ### Added

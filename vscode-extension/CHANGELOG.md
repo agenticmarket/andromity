@@ -2,6 +2,12 @@
 
 All notable changes to the "andromity" extension will be documented in this file.
 
+## [0.2.30] — 2026-12-26
+
+### Added
+- **Leave your email with feedback if you want an answer.** Send Feedback, the "How's Andromity working for you?" card and the waitlist form have an optional email field. Nothing is sent unless you type it and press send, and it is never copied into a GitHub issue.
+- **Andromity's AI code review in About.** Settings → About & Diagnostics and `/about` link [andromity.com](https://andromity.com), a separate, hosted app that reviews pull requests on GitHub. It is free in beta.
+
 ## [0.2.29] — 2026-12-25
 
 ### Added

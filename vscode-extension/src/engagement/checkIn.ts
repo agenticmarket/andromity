@@ -1,4 +1,4 @@
-import { MAX_FEEDBACK_LENGTH } from "./feedbackSubmit.js";
+import { cleanEmail, validateFeedback } from "./feedbackSubmit.js";
 
 /** The in-chat check-in: how Andromity feels to use, then what gets in the way. */
 
@@ -19,6 +19,8 @@ export interface CheckInAnswer {
   sentiment: Sentiment;
   annoyances: string[];
   message: string;
+  /** Only when one was typed. */
+  email?: string;
 }
 
 /** Validates what the chat page sends. The page renders model output, so nothing in it is trusted. */
@@ -32,8 +34,9 @@ export function cleanCheckIn(input: unknown): { answer: CheckInAnswer } | { erro
   const known = ANNOYANCES.map((a) => a.id as string);
   const annoyances = known.filter((id) => picked.includes(id));
   const message = typeof value.message === "string" ? value.message.trim() : "";
-  if (message.length > MAX_FEEDBACK_LENGTH) {
-    return { error: `Please keep it under ${MAX_FEEDBACK_LENGTH} characters (now ${message.length}).` };
-  }
-  return { answer: { sentiment: sentiment as Sentiment, annoyances, message } };
+  const contact = cleanEmail(value.contact_email);
+  if ("error" in contact) return contact;
+  const invalid = validateFeedback(message, contact.email);
+  if (invalid) return { error: invalid };
+  return { answer: { sentiment: sentiment as Sentiment, annoyances, message, ...(contact.email ? { email: contact.email } : {}) } };
 }

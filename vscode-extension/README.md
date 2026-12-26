@@ -220,6 +220,7 @@ See the [comparison table](https://github.com/agenticmarket/andromity#how-it-com
 ## 🌐 Links & Community
 
 - 🏠 **Website:** [andromity.agenticmarket.dev](https://andromity.agenticmarket.dev)
+- 🔎 **AI code review, free in beta:** [andromity.com](https://andromity.com/?utm_source=marketplace), a separate, hosted app from the same team that reviews pull requests on GitHub
 - 📚 **Documentation:** [andromity.agenticmarket.dev/docs](https://andromity.agenticmarket.dev/docs)
 - 🔌 **Integrations:** [andromity.agenticmarket.dev/integrations](https://andromity.agenticmarket.dev/integrations)
 - 🐙 **GitHub:** [agenticmarket/andromity](https://github.com/agenticmarket/andromity)

@@ -1,8 +1,10 @@
-/** Sends a note the user typed into the feedback box. Only the note, the client,
+/** Sends a note the user typed into the feedback box. Only the note, the email address they chose to add, the client,
  *  OS family and extension version are sent: no telemetry ID, session or workspace data. */
 
 export const FEEDBACK_ENDPOINT = "https://telemetry.agenticmarket.dev/feedback";
 export const MAX_FEEDBACK_LENGTH = 2000;
+export const MAX_EMAIL_LENGTH = 254;
+const EMAIL = /^[^\s\p{C}@<>()[\]\\,;:"]{1,64}@(?:[^\s\p{C}@<>()[\]\\,;:".]{1,63}\.){1,8}[^\s\p{C}@<>()[\]\\,;:".]{2,63}$/u;
 const TIMEOUT_MS = 10_000;
 
 export interface FeedbackPayload {
@@ -21,15 +23,33 @@ export function osFamily(platform: string): FeedbackPayload["os"] {
   return "unknown";
 }
 
+/** Returns the typed address, empty when none was typed, or an error to show. */
+export function cleanEmail(input: unknown): { email: string } | { error: string } {
+  const email = typeof input === "string" ? input.trim() : "";
+  if (!email) return { email };
+  if (email.length > MAX_EMAIL_LENGTH || !EMAIL.test(email)) {
+    return { error: "That doesn't look like an email address. Check it, or leave it empty." };
+  }
+  return { email };
+}
+
+/** The server keeps one text per note, so the address is its last line. */
+function withEmail(message: string, email: string): string {
+  const note = message.trim();
+  if (!email) return note;
+  return note ? `${note}\n\nEmail: ${email}` : `Email: ${email}`;
+}
+
 /** Returns an error for the input box, or null when the note can be sent. */
-export function validateFeedback(message: string): string | null {
+export function validateFeedback(message: string, email = ""): string | null {
   const length = message.trim().length;
-  if (length > MAX_FEEDBACK_LENGTH) return `Please keep it under ${MAX_FEEDBACK_LENGTH} characters (now ${length}).`;
+  const max = MAX_FEEDBACK_LENGTH - (withEmail(message, email).length - length);
+  if (length > max) return `Please keep it under ${max} characters (now ${length}).`;
   return null;
 }
 
-export function feedbackPayload(message: string, version: string, platform: string): FeedbackPayload {
-  return { message: message.trim(), client: "vscode", os: osFamily(platform), version };
+export function feedbackPayload(message: string, version: string, platform: string, email = ""): FeedbackPayload {
+  return { message: withEmail(message, email), client: "vscode", os: osFamily(platform), version };
 }
 
 type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<{ ok: boolean }>;
