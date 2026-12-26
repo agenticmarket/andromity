@@ -40,10 +40,16 @@ export interface WaitlistReply {
 
 export type WaitlistPageMessage = WaitlistFormMessage | WaitlistReply;
 
+function typedEmail(input: unknown): string {
+  const value = (input as { contact_email?: unknown } | null | undefined)?.contact_email;
+  return typeof value === "string" ? value.trim() : "";
+}
+
 /** The waitlist offer, its form and the local flags. Usage telemetry records only that the offer was shown. */
 export class WaitlistController {
   private readonly _listeners = new Set<() => void>();
   private _joining: Promise<WaitlistReply> | null = null;
+  private _joiningEmail = "";
 
   constructor(private readonly _context: vscode.ExtensionContext) {}
 
@@ -96,12 +102,16 @@ export class WaitlistController {
   }
 
   join(input: unknown, submit: typeof submitWaitlist = submitWaitlist, sendNote: typeof submitFeedback = submitFeedback): Promise<WaitlistReply> {
-    if (!this._joining) {
-      this._joining = this._join(input, submit, sendNote).finally(() => {
-        this._joining = null;
-      });
-    }
-    return this._joining;
+    const email = typedEmail(input);
+    const earlier = this._joining;
+    if (earlier && (!email || email === this._joiningEmail)) return earlier;
+    const run = (alreadyJoined: boolean) => this._join(input, submit, sendNote, alreadyJoined);
+    const joining = (earlier ? earlier.then((reply) => (reply.ok ? run(true) : reply)) : run(this.joined())).finally(() => {
+      if (this._joining === joining) this._joining = null;
+    });
+    this._joining = joining;
+    this._joiningEmail = email;
+    return joining;
   }
 
   private _openForm(post: (reply: WaitlistPageMessage) => void): void {
@@ -118,31 +128,33 @@ export class WaitlistController {
     });
   }
 
-  private async _join(input: unknown, submit: typeof submitWaitlist, sendNote: typeof submitFeedback): Promise<WaitlistReply> {
-    if (this.joined()) return { type: "waitlist_result", ok: true };
+  private async _join(input: unknown, submit: typeof submitWaitlist, sendNote: typeof submitFeedback, alreadyJoined: boolean): Promise<WaitlistReply> {
+    if (alreadyJoined && !typedEmail(input)) return { type: "waitlist_result", ok: true };
     const cleaned = cleanWaitlistAnswer(input);
     if ("error" in cleaned) return { type: "waitlist_result", ok: false, error: cleaned.error };
-    const contact = cleanEmail((input as { contact_email?: unknown } | null)?.contact_email);
+    const contact = cleanEmail(typedEmail(input));
     if ("error" in contact) return { type: "waitlist_result", ok: false, error: contact.error };
     if (currentAirGap().enabled) {
       return { type: "waitlist_result", ok: false, error: airGapOffMessage("joining the waitlist") };
     }
     const version = String(this._context.extension.packageJSON.version || "");
-    const result = await submit(waitlistPayload(cleaned.answer, version, process.platform));
-    if (result === "unavailable") {
-      return { type: "waitlist_result", ok: false, error: "The waitlist isn't available right now. Please try again later." };
+    if (!alreadyJoined) {
+      const result = await submit(waitlistPayload(cleaned.answer, version, process.platform));
+      if (result === "unavailable") {
+        return { type: "waitlist_result", ok: false, error: "The waitlist isn't available right now. Please try again later." };
+      }
+      if (result !== "joined") {
+        return { type: "waitlist_result", ok: false, error: "You couldn't be added to the waitlist right now. Check your connection and try again." };
+      }
+      try {
+        await this._context.globalState.update(JOINED_KEY, true);
+      } catch {
+        // The entry is stored; a lost local flag only means the offer can appear again.
+      }
+      this._notify();
     }
-    if (result !== "joined") {
-      return { type: "waitlist_result", ok: false, error: "You couldn't be added to the waitlist right now. Check your connection and try again." };
-    }
-    try {
-      await this._context.globalState.update(JOINED_KEY, true);
-    } catch {
-      // The entry is stored; a lost local flag only means the offer can appear again.
-    }
-    this._notify();
     if (!contact.email) return { type: "waitlist_result", ok: true };
-    const sent = await sendNote(feedbackPayload(waitlistContactNote(cleaned.answer), version, process.platform, contact.email));
+    const sent = !currentAirGap().enabled && await sendNote(feedbackPayload(waitlistContactNote(cleaned.answer), version, process.platform, contact.email));
     return { type: "waitlist_result", ok: true, email_sent: sent };
   }
 

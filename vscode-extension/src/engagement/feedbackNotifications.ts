@@ -192,16 +192,23 @@ export class FeedbackNotifications {
     if (!message?.trim()) return false;
     const typed = await vscode.window.showInputBox({
       title,
-      prompt: "Your email, so we can get back to you. Optional: press Enter to send without it.",
+      prompt: "Your email, so we can get back to you. Optional: press Enter to send without it, or Esc to cancel and keep your note.",
       placeHolder: "you@example.com",
       ignoreFocusOut: true,
       validateInput: (value) => {
         const contact = cleanEmail(value);
-        return "error" in contact ? contact.error : validateFeedback(message, contact.email);
+        if ("error" in contact) return contact.error;
+        const invalid = validateFeedback(message, contact.email);
+        return invalid ? `Your note is too long to add this address. ${invalid} Press Esc to shorten it, or leave this empty.` : null;
       },
     });
     if (typed === undefined) {
       this._draft = message;
+      return false;
+    }
+    if (currentAirGap().enabled) {
+      this._draft = message;
+      void vscode.window.showInformationMessage(airGapOffMessage("sending feedback"));
       return false;
     }
     this._draft = "";

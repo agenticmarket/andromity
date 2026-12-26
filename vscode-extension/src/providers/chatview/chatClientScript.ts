@@ -8979,7 +8979,9 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
         sendCheckInEmail();
       } else if (action === 'checkin-review') {
         vscode.postMessage({ type: 'checkin_review' });
-        closeCheckIn();
+        // An address typed but not sent yet stays on screen.
+        const unsent = checkIn.step === 'thanks' ? document.getElementById('checkin-email') : null;
+        if (!unsent || !unsent.value.trim()) closeCheckIn();
       } else if (action === 'checkin-never') {
         vscode.postMessage({ type: 'checkin_dismiss', never: true });
         closeCheckIn();
@@ -9101,7 +9103,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
 
     function waitlistJoinedText() {
       if (waitlistForm.emailSent === true) return 'You\\'re on the waitlist. We\\'ll let you know here in Andromity or by email.';
-      if (waitlistForm.emailSent === false) return 'You\\'re on the waitlist, but your email couldn\\'t be sent. You can still send it with the Send feedback button.';
+      if (waitlistForm.emailSent === false) return 'You\\'re on the waitlist, but your email couldn\\'t be sent. To add it, run Andromity: Send Feedback from the Command Palette.';
       return 'You\\'re on the waitlist. We\\'ll let you know here in Andromity.';
     }
 
