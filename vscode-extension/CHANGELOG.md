@@ -2,6 +2,14 @@
 
 All notable changes to the "andromity" extension will be documented in this file.
 
+## [0.2.31] — 2026-12-29
+
+### Security
+- **The engine's network mode sends nothing before sign-in.** This concerns you only if you start the engine yourself with `--port` and set `andromity.serverPort`; both are off by default. Before, another program on the same computer could connect without the daemon token and receive events, including the start commands of MCP servers. If you used network mode and wrote a key into an MCP server's command, arguments or address, replace that key.
+
+### Changed
+- **In network mode, scheduled jobs wait while VS Code is not connected**, and a turn that waits for your approval is cancelled when the connection ends.
+
 ## [0.2.30] — 2026-12-26
 
 ### Added

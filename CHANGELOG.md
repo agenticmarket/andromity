@@ -4,6 +4,19 @@ All notable changes to Andromity are tracked here. We follow semantic versioning
 
 ## [Unreleased]
 
+## [0.2.31] — 2026-12-29
+
+### Security
+- **Network mode sends nothing before sign-in.** When the engine runs in network mode (`--port`, off by default), a program that connected without the daemon token received events meant for the signed-in client: start commands and addresses of MCP servers (since 0.2.27), command lines of background processes (since 0.2.15) and messages between sessions (since 0.2.8). Its connection alone also started the configured MCP servers. Now nothing is started, listened to or sent until the token is accepted. If you used network mode and wrote a key into an MCP server's command, arguments or address, replace that key. The VS Code extension's normal mode, the terminal app and the GitHub Action are not affected.
+- **Signing in to network mode has limits:** 30 seconds, 1 MB for one line, and 32 connections waiting at a time, of which the longest-waiting one makes room. Signed-in clients keep their limits.
+
+### Changed
+- **In network mode, work that needs a connected client ends when that client disconnects.** Its scheduled jobs wait until a client asks for that project's scheduled tasks again, as VS Code does when it connects (a job that is running finishes), and a turn that waits for an approval is cancelled. Other running turns still finish.
+
+### Fixed
+- **Network mode on Windows keeps listening** when connections are cut off before they are accepted. Three of them were enough to stop it.
+- **A disconnected client leaves nothing behind in network mode.** Before, every past connection kept receiving events and could start automatic turns until the engine was restarted.
+
 ## [0.2.30] — 2026-12-26
 
 ### Added
