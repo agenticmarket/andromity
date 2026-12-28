@@ -1448,6 +1448,8 @@ def real_turns(monkeypatch, tool="shell_exec", gate=None):
     """One tool call that needs a person, then a short answer. Returns the list of model requests."""
     project = os.getcwd()
     config.set_trusted(project)
+    for key, value in (("user.name", "t"), ("user.email", "t@example.com")):
+        subprocess.run(["git", "-C", project, "config", key, value], check=True, timeout=30)
     subprocess.run(["git", "-C", project, "commit", "-q", "--allow-empty", "-m", "start"], check=True, timeout=30)
     requests = []
 

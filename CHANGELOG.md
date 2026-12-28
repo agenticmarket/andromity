@@ -11,7 +11,7 @@ All notable changes to Andromity are tracked here. We follow semantic versioning
 - **Signing in to network mode has limits:** 30 seconds, 1 MB for one line, and 32 connections waiting at a time, of which the longest-waiting one makes room. Signed-in clients keep their limits.
 
 ### Changed
-- **In network mode, work that needs a connected client ends when that client disconnects.** Its scheduled jobs wait until a client is connected again (a job that is running finishes), and a turn that waits for an approval is cancelled. Other running turns still finish.
+- **In network mode, work that needs a connected client ends when that client disconnects.** Its scheduled jobs wait until a client asks for that project's scheduled tasks again, as VS Code does when it connects (a job that is running finishes), and a turn that waits for an approval is cancelled. Other running turns still finish.
 
 ### Fixed
 - **Network mode on Windows keeps listening** when connections are cut off before they are accepted. Three of them were enough to stop it.
