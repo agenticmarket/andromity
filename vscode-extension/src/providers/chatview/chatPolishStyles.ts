@@ -268,6 +268,7 @@ export function getChatPolishStyles(): string {
       color: var(--fg);
       font: inherit;
     }
+    .feedback-email { min-height: 0; }
     .feedback-text:focus { outline: none; border-color: var(--accent); }
     .feedback-meta { display: flex; justify-content: space-between; gap: 8px; min-height: 16px; color: var(--muted); font-size: 11px; }
     .feedback-status.error { color: var(--red); }

@@ -1252,8 +1252,9 @@ ${state.actionRail === true ? getActionRailHtml() : ""}
       <div class="feedback-dock" id="feedback-dock">
         <div class="feedback-popover" id="feedback-popover" role="dialog" aria-labelledby="feedback-title" hidden>
           <div class="feedback-title" id="feedback-title">Send feedback</div>
-          <p class="feedback-hint">Found a bug or want something built? This goes straight to the Andromity team. Only your note, OS and extension version are sent. Add your email if you'd like a reply.</p>
+          <p class="feedback-hint">Found a bug or want something built? This goes straight to the Andromity team. Only what you type here, your OS and the extension version are sent.</p>
           <textarea id="feedback-text" class="feedback-text" rows="5" maxlength="2000" placeholder="What happened, or what should we build next?" aria-label="Your feedback"></textarea>
+          <input type="email" id="feedback-email" class="feedback-text feedback-email" maxlength="254" autocomplete="email" spellcheck="false" placeholder="Your email, so we can get back to you (optional)" aria-label="Your email (optional)">
           <div class="feedback-meta">
             <span class="feedback-status" id="feedback-status" role="status" aria-live="polite"></span>
             <span class="feedback-count" id="feedback-count">0/2000</span>

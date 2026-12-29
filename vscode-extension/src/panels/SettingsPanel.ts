@@ -4375,6 +4375,22 @@ ${HUB_SEARCH_MARKUP}
         </div>
       </div>
 
+      <!-- AI code review card -->
+      <div class="settings-card" id="about-code-review" style="max-width: 800px; margin-bottom: 16px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+          <div style="flex: 1 1 320px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
+              <span class="setting-label" style="font-size: 13.5px;">Andromity AI code review</span>
+              <span class="badge green">Free in beta</span>
+            </div>
+            <div style="font-size: 12px; color: var(--text-muted); line-height: 1.5;">
+              A separate, hosted app from the same team. It reviews your pull requests on GitHub and answers questions about them.
+            </div>
+          </div>
+          <button class="btn" data-action="open-portal" data-url="https://andromity.com/?utm_source=vscode" title="Opens andromity.com">andromity.com</button>
+        </div>
+      </div>
+
       <!-- 2. Software License Card -->
       <div class="settings-card" style="max-width: 800px; margin-bottom: 16px;">
         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; flex-wrap: wrap; gap: 8px;">

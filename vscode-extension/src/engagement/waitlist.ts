@@ -1,7 +1,8 @@
 import { osFamily } from "./feedbackSubmit.js";
 
 /** The waitlist form: what someone would want and where they heard about Andromity. Only the answers,
- *  the client, OS family and extension version are sent: no email, telemetry ID, session or workspace data. */
+ *  the client, OS family and extension version are sent: no telemetry ID, session or workspace data.
+ *  An email address, when someone adds one, is sent apart from the entry, as a feedback note. */
 
 export const WAITLIST_ENDPOINT = "https://telemetry.agenticmarket.dev/waitlist";
 export const MAX_WANTS_NOTE = 300;
@@ -80,6 +81,11 @@ export function waitlistPayload(answer: WaitlistAnswer, version: string, platfor
     os: osFamily(platform),
     version,
   };
+}
+
+/** The note that carries the email address, with the choices so a reply can start from them. */
+export function waitlistContactNote(answer: WaitlistAnswer): string {
+  return `[waitlist] ${WAITLIST_WANTS.filter(({ id }) => answer.wants.includes(id)).map(({ label }) => label).join(", ")}`;
 }
 
 type FetchLike = (

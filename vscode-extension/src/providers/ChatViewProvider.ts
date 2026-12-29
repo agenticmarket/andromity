@@ -3070,6 +3070,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         break;
       }
 
+      case "checkin_email": {
+        if (this._checkIn) this._postToWebview(await this._checkIn.sendCheckInEmail(message));
+        break;
+      }
+
       case "checkin_dismiss": {
         await this._checkIn?.dismissCheckIn(message.never === true);
         break;

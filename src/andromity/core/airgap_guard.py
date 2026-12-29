@@ -172,6 +172,11 @@ def add_listener(listener: Callable[[Dict], None]) -> None:
     _listeners.append(listener)
 
 
+def remove_listener(listener: Callable[[Dict], None]) -> None:
+    if listener in _listeners:
+        _listeners.remove(listener)
+
+
 def _target_of(address) -> Optional[Tuple[str, str]]:
     """(host, printable target) for an inet address; None for local IPC (Unix sockets, pipes)."""
     if isinstance(address, (tuple, list)) and address:

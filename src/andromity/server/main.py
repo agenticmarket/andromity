@@ -4,11 +4,13 @@ import logging
 import os
 import queue
 import re
+import socket
 import sys
 import threading
 import time
 import traceback
-from typing import Any, Awaitable, Callable, Optional, TextIO
+from contextlib import contextmanager
+from typing import Any, Awaitable, Callable, Dict, Iterator, Optional, TextIO
 
 from andromity.server.protocol import (
     PARSE_ERROR,
@@ -90,6 +92,17 @@ from andromity.config import get_config_dir
 
 MAX_LINE_LENGTH = 64 * 1024 * 1024  # 64MB max line size (supports massive 1M+ token context & rich sessions)
 
+# A TCP client has this long, and this much for one line, to send the daemon token.
+SIGN_IN_TIMEOUT_S = 30.0
+SIGN_IN_LINE_LIMIT = 1024 * 1024
+MAX_PENDING_SIGN_INS = 32
+REFUSAL_LINGER_S = 1.0
+CLOSE_TIMEOUT_S = 5.0
+TCP_READ_CHUNK = 64 * 1024
+TCP_BACKLOG = 100
+ACCEPT_RETRY_S = 1.0
+ERROR_NETNAME_DELETED = 64
+
 # Quick calls the user waits on directly; slow requests holding every dispatch slot must not queue them.
 UNQUEUED_METHODS = frozenset({
     "session.create", "session.get", "session.list", "config.status", "trust.status", "trust.set",
@@ -146,6 +159,33 @@ class _LineWriter:
     def close(self, timeout: float = 2.0) -> None:
         self._lines.put(None)
         self._thread.join(timeout)
+
+
+class _LineReader:
+    """Splits a TCP stream into lines, with a length limit the caller picks for each line."""
+
+    def __init__(self, stream: asyncio.StreamReader):
+        self._stream = stream
+        self._buffer = bytearray()
+
+    async def readline(self, limit: int) -> bytes:
+        """The next line, or what is left when the client stops sending, or b"" when nothing is left."""
+        searched = 0
+        while True:
+            newline = self._buffer.find(b"\n", searched)
+            length = newline + 1 if newline >= 0 else len(self._buffer)
+            if length > limit:
+                raise ValueError(f"line exceeds {limit} bytes")
+            if newline >= 0:
+                break
+            searched = length
+            chunk = await self._stream.read(TCP_READ_CHUNK)
+            if not chunk:
+                break
+            self._buffer += chunk
+        line = bytes(self._buffer[:length])
+        del self._buffer[:length]
+        return line
 
 
 class _LoopWatchdog:
@@ -317,6 +357,143 @@ async def start_stdio_server():
         writer.close()
 
 
+def _carries_token(msg: Dict[str, Any], daemon_token: str) -> bool:
+    params = msg.get("params")
+    token = msg.get("auth") or (params.get("token") if isinstance(params, dict) else None)
+    return bool(token) and secrets.compare_digest(
+        str(token).encode("utf-8", "surrogatepass"), daemon_token.encode("utf-8", "surrogatepass"))
+
+
+async def _sign_in(lines: _LineReader, send: Callable[[dict], Awaitable[None]],
+                   daemon_token: str) -> Optional[Dict[str, Any]]:
+    """The message that carried the daemon token, or None when the client left or sent a wrong one."""
+    while line := await lines.readline(SIGN_IN_LINE_LIMIT):
+        text = line.decode("utf-8").strip()
+        if not text:
+            continue
+        try:
+            msg = json.loads(text)
+        except json.JSONDecodeError as e:
+            await send(JsonRpcResponse.err(None, PARSE_ERROR, f"Invalid JSON: {e}").to_dict())
+            continue
+        if not isinstance(msg, dict):
+            continue
+        if _carries_token(msg, daemon_token):
+            return msg
+        await send(JsonRpcResponse.err(
+            msg.get("id"), -32001, "Unauthorized: Invalid or missing daemon token").to_dict())
+        return None
+    return None
+
+
+async def _serve_signed_in(lines: _LineReader, send: Callable[[dict], Awaitable[None]],
+                           first: Dict[str, Any]) -> None:
+    """Answer one signed-in client until it leaves. Only this function gives a TCP client a handler."""
+    semaphore = asyncio.Semaphore(8)
+    in_flight: set = set()
+
+    async def _send_notification(notif: JsonRpcNotification):
+        await send(notif.to_dict())
+
+    handler = JsonRpcHandler(send_notification=_send_notification)
+
+    async def _run_request(msg_data: dict):
+        try:
+            req = JsonRpcRequest.from_dict(msg_data)
+            resp = await handler.handle_request(req)
+            if resp is not None:
+                await send(resp.to_dict())
+        except Exception as e:
+            log.exception("Error processing TCP RPC request: %s", e)
+
+    def _dispatch(msg_data: dict) -> None:
+        task = asyncio.create_task(_dispatch_limited(semaphore, msg_data, _run_request))
+        in_flight.add(task)
+        task.add_done_callback(in_flight.discard)
+
+    try:
+        handler.start_mcp_soon()
+        if "auth" in first and "method" not in first:
+            await send({"jsonrpc": "2.0", "id": first.get("id"), "result": {"authenticated": True}})
+        else:
+            _dispatch(first)
+
+        while line := await lines.readline(MAX_LINE_LENGTH):
+            text = line.decode("utf-8").strip()
+            if not text:
+                continue
+            try:
+                msg = json.loads(text)
+            except json.JSONDecodeError as e:
+                await send(JsonRpcResponse.err(None, PARSE_ERROR, f"Invalid JSON: {e}").to_dict())
+                continue
+            if isinstance(msg, dict):
+                _dispatch(msg)
+    finally:
+        try:
+            # Requests that arrived just before the client left still take effect.
+            await asyncio.sleep(0)
+        finally:
+            handler.close()
+
+
+async def _let_refusal_arrive(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Read what the client still sends: closing with unread data resets the connection and can lose the answer."""
+    writer.write_eof()
+    try:
+        async with asyncio.timeout(REFUSAL_LINGER_S):
+            while await reader.read(TCP_READ_CHUNK):
+                pass
+    except TimeoutError:
+        pass
+
+
+async def _close_connection(writer: asyncio.StreamWriter) -> None:
+    writer.close()
+    try:
+        async with asyncio.timeout(CLOSE_TIMEOUT_S):
+            await writer.wait_closed()
+    except Exception:
+        writer.transport.abort()
+
+
+@contextmanager
+def _without_lost_accept_reports() -> Iterator[None]:
+    """On Windows asyncio also reports every connection that was reset before it was accepted as an unhandled error."""
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+
+    def handle(running: asyncio.AbstractEventLoop, context: Dict[str, Any]) -> None:
+        if getattr(context.get("exception"), "winerror", None) == ERROR_NETNAME_DELETED:
+            return
+        if previous is not None:
+            previous(running, context)
+        else:
+            running.default_exception_handler(context)
+
+    loop.set_exception_handler(handle)
+    try:
+        yield
+    finally:
+        loop.set_exception_handler(previous)
+
+
+async def _accept_clients(listener: socket.socket, serve: Callable[[socket.socket], None]) -> None:
+    """Accept clients until cancelled. asyncio's own server closes the listening socket for good on Windows
+    when a client resets its connection before it is accepted."""
+    loop = asyncio.get_running_loop()
+    while True:
+        try:
+            conn, _ = await loop.sock_accept(listener)
+        except OSError as e:
+            if not isinstance(e, ConnectionError) and getattr(e, "winerror", None) != ERROR_NETNAME_DELETED:
+                log.warning("Could not accept a TCP client: %s", e)
+                await asyncio.sleep(ACCEPT_RETRY_S)
+        else:
+            serve(conn)
+        await asyncio.sleep(0)
+
+
 async def start_tcp_server(host: str = "127.0.0.1", port: int = 8765, allow_remote: bool = False):
     """Run JSON-RPC server listening on a TCP socket with token auth and connection limits."""
     # Enforce loopback check unless explicitly allowed
@@ -328,85 +505,82 @@ async def start_tcp_server(host: str = "127.0.0.1", port: int = 8765, allow_remo
     daemon_token = _get_or_create_daemon_token()
     asyncio.get_running_loop().call_later(PREWARM_DELAY_S, _start_prewarm)
     log.info("Starting Andromity JSON-RPC TCP server on %s:%d (auth enabled)...", host, port)
+    not_signed_in: Dict[asyncio.StreamWriter, None] = {}
 
-    async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    async def handle_client(conn: socket.socket):
+        try:
+            reader, writer = await asyncio.open_connection(sock=conn, limit=TCP_READ_CHUNK)
+        except OSError as e:
+            log.debug("Client left before it was served: %s", e)
+            conn.close()
+            return
+        peer = writer.get_extra_info("peername")
         write_lock = asyncio.Lock()
-        semaphore = asyncio.Semaphore(8)
+        lines = _LineReader(reader)
 
         async def _send_dict(data: dict):
             line = json.dumps(data) + "\n"
             async with write_lock:
-                writer.write(line.encode("utf-8"))
-                await writer.drain()
-
-        async def _send_notification(notif: JsonRpcNotification):
-            await _send_dict(notif.to_dict())
-
-        handler = JsonRpcHandler(send_notification=_send_notification)
-        handler.start_mcp_soon()
-        peer = writer.get_extra_info("peername")
-        log.info("Client connected: %s", peer)
-
-        async def _run_request(msg_data: dict):
-            try:
-                req = JsonRpcRequest.from_dict(msg_data)
-                resp = await handler.handle_request(req)
-                if resp is not None:
-                    await _send_dict(resp.to_dict())
-            except Exception as e:
-                log.exception("Error processing TCP RPC request: %s", e)
-
-        async def _dispatch_request(msg_data: dict):
-            await _dispatch_limited(semaphore, msg_data, _run_request)
-
-        authenticated = False
-        try:
-            while True:
-                line_bytes = await reader.readline()
-                if not line_bytes:
-                    break
-                if len(line_bytes) > MAX_LINE_LENGTH:
-                    log.warning("TCP line exceeded length limit from %s", peer)
-                    break
-                line = line_bytes.decode("utf-8").strip()
-                if not line:
-                    continue
-
-                # First message can authenticate via token: {"auth": "<token>"} or regular JSON-RPC
+                if writer.is_closing():
+                    return
                 try:
-                    msg = json.loads(line)
-                except json.JSONDecodeError as e:
-                    await _send_dict(JsonRpcResponse.err(None, PARSE_ERROR, f"Invalid JSON: {e}").to_dict())
-                    continue
+                    writer.write(line.encode("utf-8"))
+                    await writer.drain()
+                except ConnectionError as e:
+                    log.debug("Could not write to %s: %s", peer, e)
 
-                if isinstance(msg, dict):
-                    if not authenticated:
-                        auth_token = msg.get("auth") or (msg.get("params", {}) if isinstance(msg.get("params"), dict) else {}).get("token")
-                        if auth_token and secrets.compare_digest(str(auth_token), daemon_token):
-                            authenticated = True
-                            # If this was purely an auth handshake frame, respond and don't forward to RPC handler
-                            if "auth" in msg and "method" not in msg:
-                                await _send_dict({"jsonrpc": "2.0", "id": msg.get("id"), "result": {"authenticated": True}})
-                                continue
-                        else:
-                            req_id = msg.get("id")
-                            await _send_dict(JsonRpcResponse.err(req_id, -32001, "Unauthorized: Invalid or missing daemon token").to_dict())
-                            break
-
-                    asyncio.create_task(_dispatch_request(msg))
+        log.info("Client connected: %s", peer)
+        # The client that has waited longest makes room, so idle connections can't lock a real client out.
+        if len(not_signed_in) >= MAX_PENDING_SIGN_INS:
+            oldest = next(iter(not_signed_in))
+            del not_signed_in[oldest]
+            oldest.transport.abort()
+        not_signed_in[writer] = None
+        try:
+            try:
+                async with asyncio.timeout(SIGN_IN_TIMEOUT_S):
+                    first = await _sign_in(lines, _send_dict, daemon_token)
+            except TimeoutError:
+                log.info("Client %s did not sign in within %.0fs.", peer, SIGN_IN_TIMEOUT_S)
+                return
+            if first is None:
+                await _let_refusal_arrive(reader, writer)
+                return
+            if writer.is_closing():
+                return
+            not_signed_in.pop(writer, None)
+            await _serve_signed_in(lines, _send_dict, first)
         except Exception as e:
             log.warning("Connection error with %s: %s", peer, e)
         finally:
             log.info("Client disconnected: %s", peer)
-            writer.close()
             try:
-                await writer.wait_closed()
-            except Exception:
-                pass
+                await _close_connection(writer)
+            finally:
+                not_signed_in.pop(writer, None)
 
-    server = await asyncio.start_server(handle_client, host, port, limit=MAX_LINE_LENGTH)
-    async with server:
-        await server.serve_forever()
+    clients: set = set()
+
+    def _serve(conn: socket.socket) -> None:
+        task = asyncio.create_task(handle_client(conn))
+        clients.add(task)
+        task.add_done_callback(clients.discard)
+
+    bound = await asyncio.start_server(lambda *_: None, host, port, start_serving=False)
+    listeners = [sock.dup() for sock in bound.sockets]
+    bound.close()
+    try:
+        for listener in listeners:
+            listener.listen(TCP_BACKLOG)
+            listener.setblocking(False)
+        with _without_lost_accept_reports():
+            await asyncio.gather(*(_accept_clients(listener, _serve) for listener in listeners))
+    finally:
+        for listener in listeners:
+            listener.close()
+        for task in list(clients):
+            task.cancel()
+        await asyncio.gather(*clients, return_exceptions=True)
 
 
 def main():

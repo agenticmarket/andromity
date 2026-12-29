@@ -130,3 +130,64 @@ test('before the check-in migration runs, answers are kept inside the note', asy
   assert.equal(listed.status, 200);
   assert.equal(listed.data.feedback.length, 3);
 });
+
+// Fake keys, assembled here so no scanner takes them for real ones.
+const FILL = 'abcdefghijklmnopqrstuvwxyz0123456789';
+const KEYS = [
+  `sk-${FILL}`, `ghp_${FILL}`, `AKIA${'A'.repeat(16)}`, `xoxb-${FILL}`, `eyJ${FILL}.eyJ${FILL}.${FILL}`,
+  `postgres://someone:hunter2hunter2@db.example/app`,
+];
+const stored = (message) => cleanFeedback({ message }).values.message;
+
+test('keys above the contact line are still replaced, whatever the line endings or Email lines', () => {
+  const line = 'Email: turkey-sandwich_lover99@example.com';
+  for (const key of KEYS) {
+    for (const note of [`${key}\n\n${line}`, `a ${key}\r\n\r\n${line}\r\n`, `Email: ${key} x\n\nmore\n\n${line}`, `${key}\n\n\n${line}`]) {
+      const message = stored(note);
+      assert.ok(!message.includes(key) && message.includes('[removed]'), note);
+      assert.ok(message.endsWith(`\n\n${line}`), message);
+    }
+  }
+  assert.equal(stored(`Email: sk-${FILL}@x.example\n\n${line}`), `Email: [removed]@x.example\n\n${line}`);
+  const block = `-----BEGIN PRIVATE KEY-----\n${FILL}`;
+  assert.equal(stored(`${block}\n\n${line}`), `[removed]\n\n${line}`);
+  assert.equal(stored(line), line);
+});
+
+test('a last line that only resembles a contact line is scrubbed like any other', () => {
+  const key = `sk-${FILL}`;
+  for (const note of [
+    `n\nEmail: ${key}@x.example`, `n\n\nEmail: ${key}@x.example thanks`, `n\n\nEmail: ${key}@x.example\n\nbye`,
+    `n\n\nemail: ${key}@x.example`, `n\n\nEmail:${key}@x.example`, `n\n\nEmail: ${key}`, `n\n\nEmail: me ${key}@x.example`,
+    `n\n\nEmail: postgres://${key}:hunter2hunter2@db.example/app`, `n\n\nEmail: ${key}@x.example@y.example`,
+  ]) assert.ok(!stored(note).includes(key), note);
+});
+
+test('a bare key written as the contact line is still replaced', () => {
+  const leaked = [
+    [KEYS[0], `${KEYS[0]}@x.example`], [KEYS[1], `${KEYS[1]}@github.com`], [KEYS[2], `someone@${KEYS[2]}`], [KEYS[3], `${KEYS[3]}@x`],
+  ].filter(([key, address]) => stored(`my key\n\nEmail: ${address}`).includes(key)).map(([, address]) => address);
+  assert.deepEqual(leaked, []);
+});
+
+test('the contact line counts toward the length limit, and large inputs stay quick', () => {
+  const line = '\n\nEmail: turkey-sandwich_lover99@example.com';
+  assert.equal(stored('x'.repeat(MAX_MESSAGE_LENGTH - line.length) + line).length, MAX_MESSAGE_LENGTH);
+  assert.ok(cleanFeedback({ message: 'x'.repeat(MAX_MESSAGE_LENGTH - line.length + 1) + line }).error);
+  for (const message of [
+    '\n\nEmail: a@'.repeat(1500), `\n\nEmail: ${'a'.repeat(64)}@${'b'.repeat(255)}`.repeat(48),
+    `Email: ${'a'.repeat(16000)}`, `Email: a@${'b'.repeat(16000)} x`, '\n'.repeat(16000) + 'Email: a@b', 'Email: '.repeat(2200),
+  ]) {
+    const started = performance.now();
+    cleanFeedback({ message });
+    assert.ok(performance.now() - started < 250, message.slice(0, 30));
+  }
+});
+
+test('the stored row ends with the address as typed', async () => {
+  const { env, call } = client();
+  const message = `key ${KEYS[0]}\n\nEmail: jane@desk-solutions-global.example`;
+  assert.equal((await call('/feedback', { method: 'POST', body: { message, client: 'vscode' } })).status, 201);
+  assert.equal(env.DB.sqlite.prepare('SELECT message FROM feedback').get().message,
+    'key [removed]\n\nEmail: jane@desk-solutions-global.example');
+});

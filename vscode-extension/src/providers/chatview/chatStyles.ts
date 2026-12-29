@@ -8927,6 +8927,7 @@ ${STATUS_SHIMMER_STYLES}
       background: var(--vscode-input-background, transparent);
       color: var(--vscode-input-foreground, var(--fg));
     }
+    .checkin-contact { margin-top: 12px; }
     .checkin-foot {
       display: flex;
       flex-wrap: wrap;
