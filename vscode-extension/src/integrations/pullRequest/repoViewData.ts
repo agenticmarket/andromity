@@ -51,6 +51,8 @@ export interface Comment {
 }
 
 export interface Thread {
+  /** GitHub's id of the thread, when it sent one. */
+  id?: string;
   path: string;
   line: number | null;
   resolved: boolean;
@@ -118,6 +120,7 @@ export const MAX_COMMENT = 20_000;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 const BOT_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(\[bot\])?$/;
 const NAME = /^[A-Za-z0-9._-]{1,100}$/;
+const NODE_ID = /^[A-Za-z0-9_=-]{1,200}$/;
 const COLOR = /^[0-9a-fA-F]{6}$/;
 const HIDDEN = /[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 const ASSOCIATIONS: Record<string, string> = {
@@ -356,6 +359,7 @@ export function readPrDetail(data: Record<string, unknown>, repo: RepoRef, numbe
     if (!entry) return null;
     const line = positive(entry.line) ?? positive(entry.originalLine);
     return {
+      ...(typeof entry.id === "string" && NODE_ID.test(entry.id) ? { id: entry.id } : {}),
       path: visible(typeof entry.path === "string" ? entry.path.slice(0, 1000) : ""),
       line,
       resolved: entry.isResolved === true,
@@ -456,12 +460,12 @@ const PR_FIELDS = `
 /** Open pull requests from one branch, read directly: unlike search, it shows a pull request the moment it exists. */
 export const BRANCH_QUERY = `query($owner: String!, $repo: String!, $head: String!) {
   repository(owner: $owner, name: $repo) {
-    pullRequests(headRefName: $head, states: OPEN, first: 5) { nodes { __typename ${PR_FIELDS} } }
+    pullRequests(headRefName: $head, states: OPEN, first: 10, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { __typename ${PR_FIELDS} } }
   }
 }`;
 
 export function readBranchPulls(data: Record<string, unknown>, repo: RepoRef): ListItem[] {
-  return list(obj(obj(data.repository)?.pullRequests), 5).map((node) => readItem(node, repo)).filter((item): item is ListItem => !!item && item.kind === "pr");
+  return list(obj(obj(data.repository)?.pullRequests), 10).map((node) => readItem(node, repo)).filter((item): item is ListItem => !!item && item.kind === "pr");
 }
 
 const ITEM_FIELDS = `
@@ -504,7 +508,7 @@ export const PR_DETAIL_QUERY = `query($owner: String!, $repo: String!, $number: 
       reviewRequests(first: 15) { nodes { requestedReviewer { __typename ... on User { login } } } }
       latestReviews(first: 20) { nodes { author { login } state } }
       closingIssuesReferences(first: 10) { nodes { number title } }
-      reviewThreads(first: 100) { nodes { path line originalLine isResolved isOutdated comments(first: 20) { nodes { ${COMMENT_FIELDS} } } } }
+      reviewThreads(first: 100) { nodes { id path line originalLine isResolved isOutdated comments(first: 20) { nodes { ${COMMENT_FIELDS} } } } }
       lastCommit: commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
         __typename
         ... on CheckRun { name status conclusion detailsUrl isRequired(pullRequestNumber: $number) checkSuite { app { name } } }

@@ -62,6 +62,7 @@ COMMIT_API = "https://api.github.com/repos/{repo}/commits/{branch}"
 RAW_URL = "https://raw.githubusercontent.com/{repo}/{branch}/{path}"
 
 MENTION_RE = re.compile(r"@([A-Za-z0-9_-]+)")
+QUOTED_LINE_RE = re.compile(r"^ {0,3}>.*$", re.MULTILINE)
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 INSTALL_MARKER = ".andromity-skill.json"
 MAX_SKILL_DOC_CHARS = 60_000
@@ -121,7 +122,8 @@ def attach_skill_mentions(prompt: str, manager: "SkillsManager", session: Option
 
     The agent's system prompt already lists installed skills, but an explicit
     directive is more reliable than hoping the model maps "@docx" to a skill.
-    Mentions that don't match an installed skill are left untouched.
+    Mentions that don't match an installed skill are left untouched, and a quoted
+    line ("> ...") is someone's words, not a request for a skill.
     """
     if not prompt:
         return prompt
@@ -129,7 +131,7 @@ def attach_skill_mentions(prompt: str, manager: "SkillsManager", session: Option
         installed_map = {s.name: s for s in manager.installed()}
     except Exception:
         return prompt
-    matched_names = sorted({m for m in MENTION_RE.findall(prompt) if m in installed_map})
+    matched_names = sorted({m for m in MENTION_RE.findall(QUOTED_LINE_RE.sub("", prompt)) if m in installed_map})
     if not matched_names:
         return prompt
 

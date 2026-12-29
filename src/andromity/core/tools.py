@@ -218,6 +218,14 @@ def _is_sensitive_path(resolved: Path) -> bool:
     return is_sensitive_path(str(resolved))
 
 
+def _skip_unsafe_file(path: Path) -> bool:
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return _is_sensitive_path(resolved)
+
+
 def _assert_safe_write_path(p: Path) -> Path:
     """Strictly verify that path is within the project directory for modifying/deleting operations."""
     if not _is_trusted():
@@ -1256,13 +1264,17 @@ def list_dir(path: str = ".", show_hidden: bool = False) -> str:
     if not p.is_dir():
         return f"Error: Directory '{path}' does not exist."
     try:
-        from andromity.core.search import DEFAULT_EXCLUDED_DIRS
+        from andromity.core.search import DEFAULT_EXCLUDED_DIRS, readable_target
+        root = _get_project_root()
         items = []
         for item in p.iterdir():
             name = item.name
             if not show_hidden:
                 if name in DEFAULT_EXCLUDED_DIRS or (name.startswith(".") and name != ".andromity"):
                     continue
+            if readable_target(item, root) is None:
+                items.append(f"[LINK] {name} (leads outside the project, not followed)")
+                continue
             if item.is_dir():
                 items.append(f"[DIR]  {name}/")
             else:
@@ -1306,7 +1318,8 @@ def grep_search(
         case_sensitive=case_sensitive,
         file_pattern=file_pattern,
         max_results=max_results,
-        skip_file=lambda f: _is_sensitive_path(f.resolve()),
+        skip_file=_skip_unsafe_file,
+        boundary=_get_project_root(),
     )
 
 
@@ -1318,7 +1331,13 @@ def find_files(pattern: str = "*", path: str = ".", max_results: int = 50) -> st
     except Exception as e:
         return f"Error in find_files: {e}"
     from andromity.core.search import find_files as core_find_files
-    return core_find_files(pattern=pattern, path=str(p), max_results=max_results)
+    return core_find_files(
+        pattern=pattern,
+        path=str(p),
+        max_results=max_results,
+        boundary=_get_project_root(),
+        skip_file=_skip_unsafe_file,
+    )
 
 
 # ── Unified Plan & Progress Tracking ──────────────────────────────────────────

@@ -3,7 +3,7 @@ import { airGapOffMessage } from "../airgap.js";
 import { currentAirGap } from "../airgapState.js";
 import { recordFeatureUse } from "../telemetry/featureUsage.js";
 import { FEEDBACK_ISSUE_URL } from "./feedbackPrompt.js";
-import { feedbackPayload, submitFeedback, validateFeedback } from "./feedbackSubmit.js";
+import { cleanEmail, feedbackPayload, submitFeedback, validateFeedback } from "./feedbackSubmit.js";
 
 export interface FeedbackResult {
   type: "feedback_result";
@@ -15,7 +15,7 @@ export interface FeedbackResult {
 
 /** Handles the chat's feedback form messages. Returns the reply for the form, or null for other messages. */
 export async function handleFeedbackMessage(
-  message: { type?: string; message?: unknown },
+  message: { type?: string; message?: unknown; contact_email?: unknown },
   context: vscode.ExtensionContext | undefined,
   submit: typeof submitFeedback = submitFeedback,
 ): Promise<FeedbackResult | null> {
@@ -32,11 +32,13 @@ export async function handleFeedbackMessage(
   const text = typeof message.message === "string" ? message.message : "";
   if (currentAirGap().enabled) return { type: "feedback_result", ok: false, error: airGapOffMessage("sending feedback") };
   if (!text.trim()) return { type: "feedback_result", ok: false, error: "Write a note first." };
-  const invalid = validateFeedback(text);
+  const contact = cleanEmail(message.contact_email);
+  if ("error" in contact) return { type: "feedback_result", ok: false, error: contact.error };
+  const invalid = validateFeedback(text, contact.email);
   if (invalid) return { type: "feedback_result", ok: false, error: invalid };
 
   const version = String(context?.extension.packageJSON.version || "");
-  if (await submit(feedbackPayload(text, version, process.platform))) {
+  if (await submit(feedbackPayload(text, version, process.platform, contact.email))) {
     recordFeatureUse("feedback_sent");
     return { type: "feedback_result", ok: true };
   }

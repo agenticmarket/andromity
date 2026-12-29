@@ -23,6 +23,7 @@ import { confirmTurnOnAirGap, currentAirGap } from "./airgapState.js";
 import { airGapStatusLine } from "./airgap.js";
 import { openReviewForPosting, postActiveReview, reviewPullRequest } from "./integrations/pullRequest/reviewPullRequest.js";
 import { RepoViewPanel, targetFromTreeItem } from "./panels/RepoViewPanel.js";
+import { watchForReviews } from "./integrations/pullRequest/reviewNotifications.js";
 
 let pythonBridge: PythonBridge | null = null;
 let statusBarItem: vscode.StatusBarItem;
@@ -251,6 +252,11 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(waitlist.onDidChange(() => {
     chatProvider.broadcastToWebviews(waitlist.stateMessage());
     SettingsPanel.postWaitlistState();
+  }));
+
+  context.subscriptions.push(watchForReviews(context, {
+    host: chatProvider.reviewHost(),
+    show: (target) => { RepoViewPanel.show(context.extensionUri, chatProvider.reviewHost(), { ...target, tab: "conversation" }); },
   }));
 
   // Plan approve/reject flows through the chat session + queue (TUI parity).

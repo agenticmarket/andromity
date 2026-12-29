@@ -351,6 +351,8 @@ export function repoViewClient(vscode: RepoVsCodeApi): void {
       if (e.key === "Enter") { e.preventDefault(); const t = document.getElementById("detail-title"); if (t) t.focus(); }
     });
     box.appendChild(list);
+    const auto = autoReviews();
+    if (auto) box.appendChild(auto);
     return box;
   }
 
@@ -466,10 +468,22 @@ export function repoViewClient(vscode: RepoVsCodeApi): void {
       pane.appendChild(trustNote("the commenters"));
       if (d.conversation.length) pane.appendChild(h("div", { class: "thread" }, h("div", { class: "th" }, icon("comment-discussion"), " General comments"), d.conversation.map(commentEl)));
       const show = (window as any).__showHiddenThreads ? d.threads : open;
-      for (const t of show) {
-        pane.appendChild(h("div", { class: "thread" }, h("div", { class: "th" }, icon("comment"), " ", h("code", { text: t.path + (t.line ? ":" + t.line : "") }), " ",
-          h("span", { class: "muted", text: t.resolved ? "resolved" : t.outdated ? "outdated" : "open" })), t.comments.map(commentEl)));
+      const here = !!state.branch && state.branch.number === d.number;
+      const fixable = open.filter((t: any) => t.id);
+      if (fixable.length && !here) pane.appendChild(h("p", { class: "muted small", text: "Check out this pull request's branch to fix its findings here." }));
+      if (here && fixable.length > 1) {
+        pane.appendChild(h("div", { class: "fixall" }, h("button", { class: "btn", type: "button", id: "fix-all", title: "Puts a prompt in the chat box. Nothing runs until you send it.",
+          onclick: () => send({ type: "fix", number: d.number, threads: fixable.map((t: any) => t.id) }) }, icon("wrench"), "Fix all " + fixable.length + " with Andromity")));
       }
+      show.forEach((t: any) => {
+        const level = t.id && state.severities && Object.prototype.hasOwnProperty.call(state.severities, t.id) ? state.severities[t.id] : null;
+        const place = t.path + (t.line ? ":" + t.line : "");
+        pane.appendChild(h("div", { class: "thread" }, h("div", { class: "th" }, icon("comment"), " ", h("code", { text: place }), " ",
+          level ? h("span", { class: "tag", text: level }) : null,
+          h("span", { class: "muted", text: t.resolved ? "resolved" : t.outdated ? "outdated" : "open" }),
+          here && t.id && !t.resolved ? h("button", { class: "link fix", type: "button", id: "fix-thread-" + t.id, "aria-label": "Fix with Andromity: " + place, title: "Puts a prompt in the chat box. Nothing runs until you send it.",
+            onclick: () => send({ type: "fix", number: d.number, threads: [t.id] }) }, "Fix with Andromity") : null), t.comments.map(commentEl)));
+      });
       if (hidden && !(window as any).__showHiddenThreads) {
         pane.appendChild(h("p", { class: "muted" }, hidden + (hidden === 1 ? " resolved or outdated thread is" : " resolved or outdated threads are") + " hidden. ",
           h("button", { class: "link", type: "button", onclick: () => { (window as any).__showHiddenThreads = true; render(); } }, "Show")));
@@ -686,11 +700,17 @@ export function repoViewClient(vscode: RepoVsCodeApi): void {
     return bar;
   }
 
+  function autoReviews(): HTMLElement | null {
+    if (!state.autoReviews) return null;
+    return h("p", { class: "auto muted small" }, "Reviews can also run automatically on GitHub: ",
+      h("button", { class: "link", type: "button", id: "auto-reviews", title: "Opens https://andromity.com", onclick: () => send({ type: "auto_reviews" }) }, "andromity.com"));
+  }
+
   function emptyView(): HTMLElement {
     const e = state.empty;
     return h("div", { class: "empty" }, icon(e.kind === "signedout" || e.kind === "notfound" ? "account" : e.kind === "sso" ? "shield" : e.kind === "oauth" ? "organization" : e.kind === "offline" ? "debug-disconnect" : e.kind === "airgap" ? "lock" : "repo"),
       h("h2", { text: e.title }), h("p", { text: e.text }), e.detail ? h("p", { class: "detail-line" }, "Details: ", h("code", { text: e.detail })) : null,
-      e.actions.length ? h("div", { class: "row-actions" }, e.actions.map((a: any) => h("button", { class: "btn" + (a.primary ? " primary" : ""), type: "button", onclick: () => send({ type: "empty_action", id: a.id }) }, a.label))) : null);
+      e.actions.length ? h("div", { class: "row-actions" }, e.actions.map((a: any) => h("button", { class: "btn" + (a.primary ? " primary" : ""), type: "button", onclick: () => send({ type: "empty_action", id: a.id }) }, a.label))) : null, autoReviews());
   }
 
   function render() {
@@ -745,6 +765,9 @@ export function repoViewClient(vscode: RepoVsCodeApi): void {
       say(String(msg.text || ""));
     } else if (msg.type === "open_sheet" && state && state.detail && state.detail.number === msg.number && (msg.sheet === "review" || msg.sheet === "ask")) {
       openSheet(msg.sheet, state.detail);
+    } else if (msg.type === "open_tab" && msg.tab === "conversation" && state && state.kind === "pr" && state.selected === msg.number) {
+      subtab = "conversation";
+      render();
     }
   });
   send({ type: "ready" });

@@ -256,6 +256,10 @@ _SECRETS_IN_TEXT = re.compile(
     + r"|(?i:bearer)\s+[A-Za-z0-9._~+/=\-]{8,}"
     + r"|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"
 )
+# Only these vendors: any other `~name/...` could be somebody's home folder.
+_LATEST_ALIAS = re.compile(
+    r"((?:openrouter/)?)~((?:anthropic|deepseek|google|moonshotai|openai|recursive|unbiased|x-ai|z-ai)"
+    r"/[a-z0-9.-]{1,48}-latest(?::[a-z]{1,12})?)")
 _MODEL_FILE = re.compile(r"\.(?:gguf|ggml|bin|safetensors|pt|pth|onnx|llamafile|mlmodel)\Z", re.IGNORECASE)
 _URL = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 _USER_INFO = re.compile(r"[^\s/@]*:[^\s/@]*@")
@@ -309,8 +313,11 @@ def _looks_like_key(text: str) -> bool:
 
 def _model_name(value: object) -> str:
     """A model identifier. A model file path is reduced to the file's name without its extension;
-    any other path is sent as `local-path` and a URL as `url`."""
+    any other path is sent as `local-path` and a URL as `url`. A known vendor's `~vendor/name-latest`
+    on OpenRouter is an identifier, not a path."""
     text = str(value or "").strip()
+    if alias := _LATEST_ALIAS.fullmatch(text):
+        text = alias[1] + alias[2]
     if len(text) > _NAME_MAX_INPUT:
         return "unknown"
     if re.search(r"\barn:", text, re.IGNORECASE):

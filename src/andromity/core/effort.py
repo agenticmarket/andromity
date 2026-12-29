@@ -204,12 +204,14 @@ def get_model_reasoning_capability(provider_key: str, model_id: str,
     provider = (provider_key or "").strip().lower()
     model = (model_id or "").strip()
     if live_metadata is None:
+        from andromity.core.connections import listed_model_id
+        model = listed_model_id(provider, model)
         with _LOCK:
             cached = _DISCOVERED.get((provider, model))
             if cached and time.monotonic() - cached[0] < _TTL:
                 return cached[1]
         from andromity.core.models import get_cached_live_models
-        live_metadata = next((m for m in get_cached_live_models(provider) if m.get("id") == model), None)
+        live_metadata = next((m for m in get_cached_live_models(provider) if isinstance(m, dict) and m.get("id") == model), None)
     if live_metadata is not None:
         cap = _from_metadata(provider, live_metadata)
         if cap is not None:
@@ -380,6 +382,8 @@ def discover_model_reasoning_capability(provider: str, model: str) -> ReasoningC
     model = (model or "").strip()
     if provider in ("openai", "anthropic", "google"):
         model = model.removeprefix(provider + "/")
+    from andromity.core.connections import listed_model_id
+    model = listed_model_id(provider, model)
     cap = get_model_reasoning_capability(provider, model)
     if cap.mode != ReasoningMode.UNKNOWN and provider != "anthropic":
         return cap

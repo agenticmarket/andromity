@@ -103,6 +103,8 @@ def _count(usage: dict[str, Any], key: str) -> int:
 
 def calculate_cost(usage: dict[str, Any], provider: str, model: str) -> CostResult:
     """Calculate cost without claiming accuracy for unpriced models."""
+    from andromity.core.connections import listed_model_id
+    model = listed_model_id(provider, model)
     p_lower = (provider or "").strip().lower()
     m_lower = (model or "").strip().lower()
 

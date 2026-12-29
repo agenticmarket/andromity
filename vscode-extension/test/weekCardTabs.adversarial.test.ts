@@ -1124,7 +1124,7 @@ describe("documents agree with each other", () => {
   it("the button, setting and tab names used in the docs exist on the page", () => {
     const html = getWeekCardHtml();
     for (const label of ["Hide stats", ">Recent<", ">This week<", ">Activity<"]) assert.ok(html.includes(label), label);
-    const changelog = read("CHANGELOG.md").split("\n## [")[1];
+    const changelog = read("CHANGELOG.md").split("\n## [").find((section) => section.startsWith("0.2.28]")) ?? "";
     for (const label of ["**Hide stats**", "**This week**", "**Activity**", "andromity.home.weekCard"]) assert.ok(changelog.includes(label), label);
     const pkg = JSON.parse(ext("package.json")).contributes.configuration.properties["andromity.home.weekCard"];
     assert.match(pkg.description, /This week and Activity/);

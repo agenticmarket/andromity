@@ -2,6 +2,47 @@
 
 All notable changes to Andromity are tracked here. We follow semantic versioning.
 
+## [Unreleased]
+
+## [0.2.31] — 2026-12-29
+
+### Security
+- **Network mode sends nothing before sign-in.** When the engine runs in network mode (`--port`, off by default), a program that connected without the daemon token received events meant for the signed-in client: start commands and addresses of MCP servers (since 0.2.27), command lines of background processes (since 0.2.15) and messages between sessions (since 0.2.8). Its connection alone also started the configured MCP servers. Now nothing is started, listened to or sent until the token is accepted. If you used network mode and wrote a key into an MCP server's command, arguments or address, replace that key. The VS Code extension's normal mode, the terminal app and the GitHub Action are not affected.
+- **Signing in to network mode has limits:** 30 seconds, 1 MB for one line, and 32 connections waiting at a time, of which the longest-waiting one makes room. Signed-in clients keep their limits.
+
+### Changed
+- **In network mode, work that needs a connected client ends when that client disconnects.** Its scheduled jobs wait until a client asks for that project's scheduled tasks again, as VS Code does when it connects (a job that is running finishes), and a turn that waits for an approval is cancelled. Other running turns still finish.
+
+### Fixed
+- **Network mode on Windows keeps listening** when connections are cut off before they are accepted. Three of them were enough to stop it.
+- **A disconnected client leaves nothing behind in network mode.** Before, every past connection kept receiving events and could start automatic turns until the engine was restarted.
+
+## [0.2.30] — 2026-12-26
+
+### Added
+- **Leave your email with feedback if you want an answer (VS Code).** Send Feedback, the "How's Andromity working for you?" card and the waitlist form have an optional email field. Nothing is sent unless you type it and press send, it is never copied into a GitHub issue, and it is used only to contact you about your feedback and Andromity. See [TELEMETRY.md](TELEMETRY.md).
+- **Andromity's AI code review in About (VS Code).** Settings → About & Diagnostics and `/about` link [andromity.com](https://andromity.com), a separate, hosted app that reviews pull requests on GitHub. It is free in beta.
+
+## [0.2.29] — 2026-12-25
+
+### Added
+- **A notification when a review arrives (VS Code).** When someone reviews the open pull request of the branch you have checked out, VS Code shows it once, for example "Review finished on pull request #12: 2 High, 1 Medium". It works with any reviewer, human or bot, and shows High, Medium or Low only when the review uses those words itself. **Show** opens the pull request. GitHub is checked slowly, only while you are already signed in to GitHub in VS Code and the window has focus, and never in air-gap mode. Turn it off with `andromity.pullRequest.reviewNotifications`.
+- **Fix with Andromity (VS Code).** The notification and the open review threads in Pull Requests and Issues have a button that puts the findings into the box of a blank chat. Nothing runs until you read it and send it. Review text is cleaned and marked as a quote, and your permission mode and folder trust stay as they are.
+
+### Changed
+- **Only OpenRouter models that can run the agent are listed.** Models that work only in batches and models without tool support always failed in Andromity, so the list leaves them out.
+- **Built-in model names are up to date.** OpenRouter and Groq models that no longer exist are replaced, on OpenRouter by names such as `~anthropic/claude-sonnet-latest` that follow the newest version.
+- **`@skill` in a quoted line (`> ...`) no longer attaches the skill.** A quote is someone else's text, not a request.
+
+### Fixed
+- **OpenRouter's `~vendor/model-latest`, `openrouter/free` and `openrouter/auto` work.** Part of the name was cut off before the request was sent, so every request failed. Groq's `groq/compound` models and the GitHub Action had the same problem. A saved name that lost its `~` is repaired.
+- **DeepSeek's thinking models no longer refuse a chat after a tool call.** DeepSeek wants the reasoning of earlier answers sent back; Andromity now does that, for DeepSeek only.
+- **Failed requests say what went wrong and what to do next.** "Turn Interrupted" covered many causes. There are now separate messages for a provider's privacy settings that exclude a model, a model that can't use tools, a region that isn't served, a request the provider rejected, an answer that was cut off, a connection lost in the middle of an answer, and a retired model. A request without a saved key says so, instead of saying the key was rejected, and an error passed on by OpenRouter shows the words of the model's host.
+- **Searching one file finds its matches with every search tool**, and results show file names with accents, spaces or colons as they are.
+
+### Security
+- **Search and file listing stay inside the project.** Links in a repository, including Windows junctions, are followed only when they lead to a regular file inside the project, whichever search tool is used. `list_dir` marks a link that leaves the project as not followed. Sensitive files are kept out of the results whatever their folder is called.
+
 ## [0.2.28] — 2026-11-27
 
 ### Added

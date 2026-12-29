@@ -340,7 +340,7 @@ class ConfigManager:
             return [item for item in sec["pinned"] if isinstance(item, dict)]
         return [
             {"id": "auto", "provider": "andromity", "name": "Andromity Auto"},
-            {"id": "anthropic/claude-3.7-sonnet", "provider": "openrouter", "name": "Claude 3.7 Sonnet"},
+            {"id": "~anthropic/claude-sonnet-latest", "provider": "openrouter", "name": "Claude Sonnet (latest)"},
         ]
 
     def set_pinned_models(self, pinned: list) -> list:

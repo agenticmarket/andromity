@@ -52,6 +52,11 @@ ERROR_HELP: Dict[str, Tuple[str, Optional[str]]] = {
     "context_exceeded": ("The run grew past this model's context window.", "edit_job"),
     "ollama_offline": ("Ollama is not running.", None),
     "vision_unsupported": ("This job's model does not support images.", "edit_job"),
+    "tools_unsupported": ("This job's model can't use tools. Choose another model.", "edit_job"),
+    "data_policy": ("Your privacy settings at the provider exclude this job's model.", "edit_job"),
+    "region_unsupported": ("The provider doesn't serve this job's model in your region.", "edit_job"),
+    "request_rejected": ("The provider rejected the request.", "edit_job"),
+    "stream_interrupted": ("The provider stopped in the middle of its answer.", None),
     "timeout": ("The run hit its time limit.", "edit_job"),
     "untrusted": ("This workspace is not trusted, so scheduled runs are blocked.", "trust_workspace"),
     "folder": ("This job's folder is not a project folder.", None),
@@ -508,7 +513,7 @@ def classify_exception(e: BaseException, provider: str = "", model: str = "") ->
         from andromity.core.provider import classify_error_info, extract_clean_error_message, redact_error_text
         info = classify_error_info(e, provider=provider, model=model)  # type: ignore[arg-type]
         err_type = info.get("type") or "generic"
-        detail = redact_error_text(extract_clean_error_message(e), provider) if err_type == "generic" else ""
+        detail = redact_error_text(extract_clean_error_message(e), provider) if err_type in ("generic", "request_rejected") else ""
     except Exception:
         err_type, detail = "generic", ""
     if err_type == "generic" and not detail:

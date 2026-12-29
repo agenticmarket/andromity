@@ -122,6 +122,8 @@ _DEFAULT_BASE_URLS = {
 }
 # Model IDs of these providers are their own names, even when one starts with the adapter's prefix (openai/gpt-oss-20b).
 _OWN_MODEL_NAMES = frozenset({"nvidia"})
+# Model IDs that begin with their provider's own name, which is also the adapter's prefix.
+_PREFIXED_MODEL_IDS = frozenset({"groq/compound", "groq/compound-mini"})
 
 
 def _effective_base_url(provider: str, saved: dict) -> str:
@@ -134,17 +136,40 @@ TITLE_MAX_TOKENS = 256
 TITLE_TIMEOUT_SECONDS = 20
 
 
+def listed_model_id(provider: str, model: str) -> str:
+    """The id OpenRouter lists for a saved one; other connections' ids are returned as they are.
+
+    LiteLLM's `openrouter/` in front of `vendor/name` is dropped, and a `~vendor/name-latest` saved without its
+    `~` gets it back when the connection's list has only that spelling.
+    """
+    if not isinstance(model, str) or "/" not in model:
+        return model
+    saved = config.get_provider_config(provider) or {}
+    if (saved.get("type") or provider) != "openrouter":
+        return model
+    bare = model.removeprefix("openrouter/")
+    if "/" not in bare:
+        return model
+    if "-latest" in bare and not bare.startswith("~"):
+        from andromity.core.models import cached_model_ids
+        listed = cached_model_ids(provider)
+        if bare not in listed and "~" + bare in listed:
+            return "~" + bare
+    return bare
+
+
 def provider_request(provider: str, model: str) -> dict[str, Any]:
     """Resolve a named connection without borrowing another connection's key."""
     saved = config.get_provider_config(provider) or {}
     kind = saved.get("type") or provider
     adapter = {"google": "gemini", "nvidia": "openai", "ollama": "ollama_chat",
                "andromity": "openai", "opencode": "openai"}.get(kind, kind)
-    model = (model or saved.get("model") or ("auto" if provider == "andromity" else "")).lstrip("~")
+    model = model or saved.get("model") or ("auto" if provider == "andromity" else "")
     if not model:
         raise ValueError("Choose a model for this connection.")
+    model = listed_model_id(provider, model)
     prefix = adapter + "/"
-    routed = kind not in _OWN_MODEL_NAMES and (
+    routed = kind not in _OWN_MODEL_NAMES and model not in _PREFIXED_MODEL_IDS and (
         model.startswith(prefix) or (adapter == "ollama_chat" and model.startswith("ollama/")))
     routed_model = model if routed else prefix + model
     base_url = _effective_base_url(provider, saved)
@@ -155,11 +180,14 @@ def provider_request(provider: str, model: str) -> dict[str, Any]:
     if provider == "andromity" and not key:
         key = "anonymous_trial"
     if provider == "opencode" and not key:
-        raise ValueError("Add your OpenCode API key to use this connection.")
+        raise ValueError("No API key is saved for OpenCode. Add your OpenCode API key to use this connection.")
     if adapter in ("openai", "nvidia_nim") and provider not in ("openai", "andromity") and not key:
         # LiteLLM otherwise reads OPENAI_API_KEY even for an unrelated endpoint.
         key = "not-required"
     request: dict[str, Any] = {"model": routed_model}
+    if adapter == "openrouter":
+        # Keeps OpenRouter's own ids, such as openrouter/free, whole; LiteLLM otherwise sends only "free".
+        request["custom_llm_provider"] = adapter
     if key:
         request["api_key"] = key
     if base_url:
@@ -242,6 +270,11 @@ def _probe_error_type(error_type: str, status: Optional[int], detail: str = "") 
 
     A 403 for an accepted key means the account may not use the chosen model, not that the key is bad.
     """
+    if error_type in ("data_policy", "tools_unsupported", "region_unsupported"):
+        return error_type
+    if error_type == "request_rejected":
+        # The test shows the provider's own words for these.
+        return "generic"
     if status == 401:
         return "auth_error"
     if status == 403:
@@ -312,6 +345,10 @@ _FAILURE_MESSAGES = {
     "empty_response": "The provider returned no text. Check the model ID.",
     "no_key": "Add an API key for this provider first.",
     "no_model": "Choose a model for this connection.",
+    "tools_unsupported": "This model can't use tools, which Andromity needs to read and edit files. Choose another model.",
+    "data_policy": "Your account's privacy settings with this provider exclude the model. Change them there, or choose another model.",
+    "region_unsupported": "The provider doesn't serve this model in your region. Choose another model or provider.",
+    "stream_interrupted": "The provider stopped before completing the response. Retry in a moment.",
     "airgap": "Air-gap mode blocks this provider. Choose a local model or allow its host.",
 }
 

@@ -35,6 +35,7 @@ export interface ApiRepository {
     mergeChanges?: ApiChange[];
     rebaseCommit?: unknown;
     refs?: ApiRef[];
+    onDidChange?: vscode.Event<void>;
   };
   status(): Promise<void>;
   getConfig(key: string): Promise<string>;
@@ -55,6 +56,35 @@ export interface GitApi {
   git?: { path?: string };
   repositories: ApiRepository[];
   openRepository?(root: vscode.Uri): Promise<ApiRepository | null>;
+}
+
+/** Calls back when another branch or commit is checked out in one of the repositories it was given. */
+export class HeadFollower implements vscode.Disposable {
+  private readonly followed = new WeakSet<ApiRepository>();
+  private readonly subscriptions: vscode.Disposable[] = [];
+  private disposed = false;
+
+  constructor(private readonly changed: () => void) {}
+
+  follow(repositories: ApiRepository[]): void {
+    for (const repo of repositories) {
+      if (this.disposed || this.followed.has(repo) || !repo.state.onDidChange) continue;
+      this.followed.add(repo);
+      const position = () => `${repo.state.HEAD?.name}\n${repo.state.HEAD?.commit}`;
+      let last = position();
+      this.subscriptions.push(repo.state.onDidChange(() => {
+        const now = position();
+        if (now === last) return;
+        last = now;
+        this.changed();
+      }));
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    while (this.subscriptions.length) this.subscriptions.pop()?.dispose();
+  }
 }
 
 const REF_HEAD = 0;

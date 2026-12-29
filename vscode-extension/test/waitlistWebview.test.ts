@@ -226,7 +226,10 @@ describe("waitlist form in the chat", () => {
     assert.ok(!html.includes("seven"), "choices that are not id and label strings are dropped");
     assert.match(html, /id="waitlist-wants-note" maxlength="300"/);
     assert.match(html, /id="waitlist-heard-note" maxlength="200"/);
-    assert.ok(!/email/i.test(html.replace("No email needed", "")), "the form never asks for an email");
+    const field = '<input type="email" class="checkin-note" id="waitlist-email" maxlength="254" autocomplete="email" spellcheck="false" aria-label="Your email (optional)" placeholder="Your email (optional)">';
+    assert.equal(html.split(field).length - 1, 1, "one email field, marked optional and not required");
+    assert.equal((html.match(/type="email"/g) || []).length, 1);
+    assert.ok(!/email/i.test(html.replace(field, "").replace("Add your email if you'd like us to contact you.", "")), "nothing else asks for an email");
   });
 
   it("caps how many choices a page will draw", () => {
@@ -331,10 +334,18 @@ describe("waitlist form in the chat", () => {
     assert.ok(p.offers.every((offer) => offer.disabled === false && offer.label.textContent === OFFER), "only a real true counts");
   });
 
-  it("asks people not to include contact details", () => {
+  it("says the email is optional and joins without it", () => {
     const p = page();
+    p.inputs["waitlist-email"] = element({ tagName: "INPUT", value: "" });
     openForm(p);
-    assert.ok(p.html().includes("No email needed. Please don&#39;t include contact details.") || p.html().includes("No email needed. Please don't include contact details."));
+    assert.ok(p.html().includes("Add your email if you'd like us to contact you."));
+    assert.match(p.html(), /placeholder="Your email \(optional\)"/);
+    p.click("waitlist-want", { "data-id": "faster" });
+    p.click("waitlist-heard", { "data-id": "friend" });
+    p.click("waitlist-send");
+    const sent = p.chat.posted.filter((m: any) => m.type === "waitlist_join");
+    assert.equal(sent.length, 1);
+    assert.deepEqual(Object.keys(sent[0]).sort(), ["heard_from", "heard_note", "type", "wants", "wants_note"]);
   });
 });
 

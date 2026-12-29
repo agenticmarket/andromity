@@ -127,6 +127,7 @@ from andromity.server.protocol import (
 log = logging.getLogger("andromity.server")
 
 MCP_START_RETRY_AFTER_S = 30.0
+NOBODY_TO_APPROVE = {"approved": False, "reason": "The client that could approve this has disconnected."}
 
 MODEL_REFRESH_FAILURES = {
     "no_key": "No API key set.",
@@ -198,7 +199,8 @@ class JsonRpcHandler:
         self._stop_requested: "weakref.WeakSet[asyncio.Task]" = weakref.WeakSet()
         self._turns_started: "weakref.WeakSet[asyncio.Task]" = weakref.WeakSet()
         self._runtime = SessionRuntime()
-        self._watch_airgap_blocks()
+        self._closed = False
+        self._airgap_listener = self._watch_airgap_blocks()
         self._pending_approvals: Dict[str, Any] = {}
         self._pending_questions: Dict[str, Any] = {}
         self._pending_plan_approvals: Dict[str, asyncio.Future] = {}
@@ -222,12 +224,43 @@ class JsonRpcHandler:
         except RuntimeError:
             self._loop = None
         from andromity.core.session_bus import SessionBus
-        SessionBus.get_instance().subscribe(self._on_session_bus_event)
+        self._session_bus = SessionBus.get_instance()
+        self._session_bus.subscribe(self._on_session_bus_event)
         from andromity.core import tools as _tools_mod
         _tools_mod.register_process_started_callback(self._on_process_started)
         _tools_mod.register_process_exited_callback(self._on_process_exited)
 
+    def close(self) -> None:
+        """Stop listening and sending for a client that has gone. Its turns still finish, except those that
+        wait for an approval nobody can give any more: they are cancelled."""
+        self._closed = True
+        self.send_notification = None
+        self._session_bus.unsubscribe(self._on_session_bus_event)
+        from andromity.core import airgap_guard, tools as _tools_mod
+        _tools_mod.unregister_process_started_callback(self._on_process_started)
+        _tools_mod.unregister_process_exited_callback(self._on_process_exited)
+        airgap_guard.remove_listener(self._airgap_listener)
+        for scheduler in self._cron_schedulers.values():
+            scheduler.stop()
+        for session_id, decision, *_ in list(self._pending_approvals.values()):
+            if not decision.done():
+                self._stop_turn(self._running_tasks.get(session_id))
+                decision.set_result(NOBODY_TO_APPROVE)
+
+    def _stop_turn(self, task: Optional[asyncio.Task]) -> bool:
+        """Cancel a turn that is still running. One cancel per turn: a second would interrupt the turn's own cleanup
+        (its closing snapshot and save). task.cancelling() can't tell, since a timeout inside the turn cancels
+        and uncancels the task itself."""
+        if task is None or task.done():
+            return False
+        if task not in self._stop_requested:
+            self._stop_requested.add(task)
+            task.cancel()
+        return True
+
     def _on_session_bus_event(self, event: StreamEvent):
+        if self._closed:
+            return
         if isinstance(event, SessionMessageReceived):
             self.notify("session/messageReceived", {
                 "from_session": event.from_session,
@@ -414,7 +447,7 @@ class JsonRpcHandler:
         question_id: Optional[str] = None,
     ):
         """Evaluate auto-wake rules, circuit breaker, and dispatch reactive turn if allowed."""
-        if not target_session_id:
+        if not target_session_id or self._closed:
             return
 
         session = self._active_sessions.get(target_session_id)
@@ -519,10 +552,11 @@ class JsonRpcHandler:
     def notify(self, method: str, params: Dict[str, Any]):
         """Send a JSON-RPC notification to the client in a thread-safe manner."""
         params = self._runtime.observe(method, params)
-        if not self.send_notification:
+        send = self.send_notification
+        if not send:
             return
         notif = JsonRpcNotification(method=method, params=params)
-        res = self.send_notification(notif)
+        res = send(notif)
         if inspect.isawaitable(res):
             try:
                 loop = asyncio.get_running_loop()
@@ -2020,6 +2054,10 @@ class JsonRpcHandler:
             if not needs_approval:
                 return True
 
+            if self._closed:
+                self._stop_turn(self._running_tasks.get(session_id))
+                return NOBODY_TO_APPROVE
+
             approval_id = str(uuid.uuid4())
             fut = asyncio.get_running_loop().create_future()
             self._pending_approvals[approval_id] = (session_id, fut, tool_name, args)
@@ -2321,7 +2359,7 @@ class JsonRpcHandler:
 
         # Resolve model name: if provider fell back to a different provider, use default model
         if not model or (provider and provider.lower().strip() != provider_name):
-            model_name = config.get("default", "model") or "anthropic/claude-3.7-sonnet"
+            model_name = config.get("default", "model") or "~anthropic/claude-sonnet-latest"
         else:
             model_name = str(model)
 
@@ -2513,18 +2551,11 @@ class JsonRpcHandler:
         self._inputs(session_id).pause()
 
         # Cancel first, so the turn can't send another model request while its commands are being stopped.
-        cancelled = False
         task = self._running_tasks.get(session_id)
         if task is not None and not task.done() and task not in self._turns_started:
             # A turn cancelled before its first step would skip its own cleanup and never report agent/cancelled.
             await asyncio.sleep(0)
-        if task is not None and not task.done():
-            # One cancel per turn: a second would interrupt the turn's own cleanup (its closing snapshot and save).
-            # task.cancelling() can't tell, since a timeout inside the turn cancels and uncancels the task itself.
-            if task not in self._stop_requested:
-                self._stop_requested.add(task)
-                task.cancel()
-            cancelled = True
+        cancelled = self._stop_turn(task)
         for title_task in self._title_tasks.pop(session_id, set()):
             if not title_task.done():
                 title_task.cancel()
@@ -2569,7 +2600,7 @@ class JsonRpcHandler:
         user = config.get_user() if hasattr(config, "get_user") else {}
         from andromity.core.profiles import PROFILES
         def_provider = config.get("default", "provider", "openrouter")
-        def_model = config.get("default", "model", "anthropic/claude-3.7-sonnet")
+        def_model = config.get("default", "model", "~anthropic/claude-sonnet-latest")
         from andromity.core.reasoning import discover_model_reasoning_capability
         model_cap = await asyncio.to_thread(discover_model_reasoning_capability, def_provider, def_model)
         return {
@@ -2617,7 +2648,7 @@ class JsonRpcHandler:
                 "allowed_hosts": info["allowed_hosts"], "ignored_hosts": info["ignored_hosts"],
                 "blocked_count": len(info["blocked"])}
 
-    def _watch_airgap_blocks(self) -> None:
+    def _watch_airgap_blocks(self) -> Callable[[Dict[str, Any]], None]:
         """Forward blocked attempts to the client, at most once per target every 10 seconds."""
         from andromity.core import airgap_guard
         last_sent: Dict[str, float] = {}
@@ -2630,6 +2661,7 @@ class JsonRpcHandler:
             self.notify("airgap/blocked", dict(entry))
 
         airgap_guard.add_listener(on_block)
+        return on_block
 
     async def rpc_airgap_status(self, params: Dict[str, Any] = None) -> Dict[str, Any]:
         from andromity.core import network_policy
@@ -3549,7 +3581,8 @@ class JsonRpcHandler:
                 self._spawn_cron_task(project_path, job, is_manual=False)
 
             scheduler = CronScheduler(project_path, on_trigger=_on_trigger)
-            scheduler.start()
+            if not self._closed:
+                scheduler.start()
             self._cron_schedulers[project_path] = scheduler
         return self._cron_schedulers[project_path]
 

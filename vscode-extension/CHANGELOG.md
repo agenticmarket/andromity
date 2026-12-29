@@ -2,6 +2,37 @@
 
 All notable changes to the "andromity" extension will be documented in this file.
 
+## [0.2.31] — 2026-12-29
+
+### Security
+- **The engine's network mode sends nothing before sign-in.** This concerns you only if you start the engine yourself with `--port` and set `andromity.serverPort`; both are off by default. Before, another program on the same computer could connect without the daemon token and receive events, including the start commands of MCP servers. If you used network mode and wrote a key into an MCP server's command, arguments or address, replace that key.
+
+### Changed
+- **In network mode, scheduled jobs wait while VS Code is not connected**, and a turn that waits for your approval is cancelled when the connection ends.
+
+## [0.2.30] — 2026-12-26
+
+### Added
+- **Leave your email with feedback if you want an answer.** Send Feedback, the "How's Andromity working for you?" card and the waitlist form have an optional email field. Nothing is sent unless you type it and press send, and it is never copied into a GitHub issue.
+- **Andromity's AI code review in About.** Settings → About & Diagnostics and `/about` link [andromity.com](https://andromity.com), a separate, hosted app that reviews pull requests on GitHub. It is free in beta.
+
+## [0.2.29] — 2026-12-25
+
+### Added
+- **Know when a review arrives.** When someone reviews the open pull request of the branch you have checked out, a notification tells you once, for example "Review finished on pull request #12: 2 High, 1 Medium". It works with any reviewer, human or bot. GitHub is checked slowly, only while you are already signed in to GitHub in VS Code and the window has focus, and never in air-gap mode. Turn it off with `andromity.pullRequest.reviewNotifications`.
+- **Fix with Andromity.** The notification and the open review threads in Pull Requests and Issues have a button that puts the findings into the box of a blank chat. Nothing runs until you read it and send it.
+
+### Changed
+- **The model picker lists only OpenRouter models that can run the agent.** Batch-only models and models without tool support are left out, and built-in names that no longer exist are replaced.
+
+### Fixed
+- **OpenRouter's `~vendor/model-latest`, `openrouter/free` and `openrouter/auto` work.** Part of the name was cut off before the request was sent.
+- **DeepSeek's thinking models no longer refuse a chat after a tool call.**
+- **Failed requests say what went wrong and what to do next**, instead of "Turn Interrupted": privacy settings at the provider, a model without tool support, a region that isn't served, a rejected request, an answer that was cut off, a missing key.
+
+### Security
+- **Search and file listing stay inside the project** when a repository contains links that lead out of it.
+
 ## [0.2.28] — 2026-11-27
 
 ### Added

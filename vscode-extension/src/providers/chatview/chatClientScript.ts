@@ -914,10 +914,9 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
     let lastAuthState = null;
     const DEFAULT_POPULAR_MODELS = [
       { id: 'auto', name: 'Andromity Auto (Smart Router)', provider: 'andromity', pricing: 'Free' },
-      { id: 'qwen/qwen-2.5-coder-32b-instruct:free', name: 'Qwen 2.5 Coder 32B Free', provider: 'openrouter', pricing: 'Free' },
-      { id: 'deepseek/deepseek-r1:free', name: 'DeepSeek R1 Free', provider: 'openrouter', pricing: 'Free' },
-      { id: 'meta-llama/llama-3.3-70b-instruct:free', name: 'Llama 3.3 70B Free', provider: 'openrouter', pricing: 'Free' },
-      { id: 'openrouter/auto', name: 'OpenRouter Auto (Frontier)', provider: 'openrouter', pricing: 'Free' }
+      { id: 'openrouter/free', name: 'OpenRouter Free Models', provider: 'openrouter', pricing: 'Free' },
+      { id: 'openrouter/auto', name: 'OpenRouter Auto', provider: 'openrouter', pricing: '' },
+      { id: '~anthropic/claude-sonnet-latest', name: 'Claude Sonnet (latest)', provider: 'openrouter', pricing: '' }
     ];
     let allModels = [...DEFAULT_POPULAR_MODELS];
     let pinnedModels = ${scriptJson(state.pinnedModels || [])};
@@ -4617,6 +4616,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
         case 'checkin-chip':
         case 'checkin-send':
         case 'checkin-skip':
+        case 'checkin-email-send':
         case 'checkin-review':
         case 'checkin-never':
         case 'checkin-close':
@@ -6159,6 +6159,10 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
           '<div style="display:flex; justify-content:space-between;">' +
             '<span style="color:var(--muted);">Publisher:</span>' +
             '<span style="color:var(--fg);">AgenticMarket</span>' +
+          '</div>' +
+          '<div style="display:flex; justify-content:space-between;">' +
+            '<span style="color:var(--muted);">AI code review (free in beta):</span>' +
+            '<a href="#" style="color:var(--vscode-textLink-foreground, #38bdf8); text-decoration:none;" data-action="open-portal" data-url="https://andromity.com/?utm_source=vscode" title="Opens andromity.com">andromity.com</a>' +
           '</div>' +
         '</div>' +
         '<div style="display:flex; gap:6px; flex-wrap:wrap;">' +
@@ -8839,7 +8843,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
       if (previous) previous.remove();
       const choices = Array.isArray(msg.annoyances) ? msg.annoyances : [];
       checkIn = {
-        step: 'ask', sentiment: '', picked: new Set(), note: '', sending: false, error: '',
+        step: 'ask', sentiment: '', picked: new Set(), note: '', email: '', emailSent: false, sending: false, error: '',
         annoyances: choices.filter(a => a && typeof a.id === 'string' && typeof a.label === 'string').slice(0, 10),
       };
       const card = document.createElement('div');
@@ -8852,11 +8856,22 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
       scrollToBottomIfNeeded();
     }
 
+    function readCheckInFields() {
+      const note = document.getElementById('checkin-note');
+      const email = document.getElementById('checkin-email');
+      if (note) checkIn.note = note.value;
+      if (email) checkIn.email = email.value;
+    }
+
+    function emailField(id, label, disabled) {
+      return '<input type="email" class="checkin-note" id="' + id + '" maxlength="254" autocomplete="email" spellcheck="false" aria-label="' + label +
+        '" placeholder="' + label + '"' + disabled + '>';
+    }
+
     function renderCheckIn() {
       const card = document.getElementById('checkin-card');
       if (!card || !checkIn) return;
-      const typed = document.getElementById('checkin-note');
-      if (typed) checkIn.note = typed.value;
+      readCheckInFields();
       const disabled = checkIn.sending ? ' disabled' : '';
       const error = checkIn.error ? '<div class="checkin-error" role="alert">' + escapeHtml(checkIn.error) + '</div>' : '';
       const review = '<button class="checkin-link" data-action="checkin-review">Leave a review</button>';
@@ -8876,7 +8891,8 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
             checkIn.annoyances.map(a => '<button class="checkin-chip" data-action="checkin-chip" data-id="' + escapeHtml(a.id) + '" aria-pressed="' +
               (checkIn.picked.has(a.id) ? 'true' : 'false') + '"' + disabled + '>' + escapeHtml(a.label) + '</button>').join('') +
           '</div>' +
-          '<textarea class="checkin-note" id="checkin-note" rows="2" maxlength="2000" aria-label="Anything else (optional)" placeholder="Anything else? Add your email if you\\'d like a reply. (optional)"' + disabled + '></textarea>' +
+          '<textarea class="checkin-note" id="checkin-note" rows="2" maxlength="2000" aria-label="Anything else (optional)" placeholder="Anything else? (optional)"' + disabled + '></textarea>' +
+          emailField('checkin-email', 'Your email, so we can get back to you (optional)', disabled) +
           error +
           '<div class="checkin-actions">' +
             '<button class="next-step-btn primary" data-action="checkin-send"' + disabled + '>' + (checkIn.sending ? 'Sending…' : 'Send') + '</button>' +
@@ -8886,28 +8902,44 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
         body = '<div class="checkin-title" id="checkin-title">Thanks, that means a lot!</div>' +
           '<div class="checkin-text">Would you leave a quick review? It helps other developers find Andromity.</div>' +
           '<div class="checkin-actions"><button class="next-step-btn primary" data-action="checkin-review">Write a review</button>' +
-          '<button class="next-step-btn" data-action="checkin-close">Not now</button></div>';
+          '<button class="next-step-btn" data-action="checkin-close">Not now</button></div>' +
+          (checkIn.emailSent ? '<div class="checkin-text checkin-contact" role="status">Thanks, we have your email.</div>'
+            : '<div class="checkin-text checkin-contact">Open to a chat with the team? Leave your email.</div>' +
+              emailField('checkin-email', 'Your email (optional)', disabled) + error +
+              '<div class="checkin-actions"><button class="next-step-btn" data-action="checkin-email-send"' + disabled + '>' +
+                (checkIn.sending ? 'Sending…' : 'Send email') + '</button></div>');
       } else {
         body = '<div class="checkin-title" id="checkin-title">Thanks, this goes straight to the Andromity team.</div>' +
           '<div class="checkin-actions">' + review + '</div>';
       }
       card.innerHTML = '<button class="next-step-dismiss checkin-close" data-action="checkin-close" aria-label="Close" title="Close">&times;</button>' + body;
       const note = document.getElementById('checkin-note');
+      const email = document.getElementById('checkin-email');
       if (note) note.value = checkIn.note;
+      if (email) email.value = checkIn.email;
       // Later steps are taller; keep the whole card, including Send, above the prompt box.
       if (checkIn.step !== 'ask' && typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'nearest' });
     }
 
     function sendCheckIn(withDetails) {
       if (!checkIn || checkIn.sending) return;
-      const note = document.getElementById('checkin-note');
-      if (note) checkIn.note = note.value;
+      readCheckInFields();
       vscode.postMessage({
         type: 'checkin_send',
         sentiment: checkIn.sentiment,
         annoyances: withDetails ? Array.from(checkIn.picked) : [],
         message: withDetails ? checkIn.note : '',
+        ...(withDetails && checkIn.email.trim() ? { contact_email: checkIn.email } : {}),
       });
+      checkIn.sending = true;
+      checkIn.error = '';
+      renderCheckIn();
+    }
+
+    function sendCheckInEmail() {
+      if (!checkIn || checkIn.sending || checkIn.step !== 'thanks' || checkIn.emailSent) return;
+      readCheckInFields();
+      vscode.postMessage({ type: 'checkin_email', contact_email: checkIn.email });
       checkIn.sending = true;
       checkIn.error = '';
       renderCheckIn();
@@ -8943,9 +8975,13 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
         sendCheckIn(true);
       } else if (action === 'checkin-skip') {
         sendCheckIn(false);
+      } else if (action === 'checkin-email-send') {
+        sendCheckInEmail();
       } else if (action === 'checkin-review') {
         vscode.postMessage({ type: 'checkin_review' });
-        closeCheckIn();
+        // An address typed but not sent yet stays on screen.
+        const unsent = checkIn.step === 'thanks' ? document.getElementById('checkin-email') : null;
+        if (!unsent || !unsent.value.trim()) closeCheckIn();
       } else if (action === 'checkin-never') {
         vscode.postMessage({ type: 'checkin_dismiss', never: true });
         closeCheckIn();
@@ -8963,6 +8999,8 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
       if (!checkIn) return;
       checkIn.sending = false;
       if (msg.ok) {
+        if (checkIn.step === 'thanks') checkIn.emailSent = true;
+        else checkIn.email = '';
         checkIn.step = 'thanks';
         checkIn.error = '';
       } else {
@@ -9017,7 +9055,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
       waitlistForm = {
         step: waitlistJoined ? 'joined' : 'ask',
         wants: choices(msg.wants), heardFrom: choices(msg.heardFrom),
-        picked: new Set(), heard: '', wantsNote: '', heardNote: '', sending: false, error: '',
+        picked: new Set(), heard: '', wantsNote: '', heardNote: '', email: '', emailSent: undefined, sending: false, error: '',
       };
       const card = document.createElement('div');
       card.id = 'waitlist-card';
@@ -9036,6 +9074,8 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
       const heardNote = document.getElementById('waitlist-heard-note');
       if (wantsNote) waitlistForm.wantsNote = wantsNote.value;
       if (heardNote) waitlistForm.heardNote = heardNote.value;
+      const email = document.getElementById('waitlist-email');
+      if (email) waitlistForm.email = email.value;
     }
 
     function renderWaitlistForm() {
@@ -9044,13 +9084,15 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
       readWaitlistNotes();
       const close = '<button class="next-step-dismiss checkin-close" data-action="waitlist-close" aria-label="Close" title="Close">&times;</button>';
       if (waitlistForm.step === 'joined') {
-        card.innerHTML = close + '<div class="checkin-title" id="waitlist-title" role="status">You\\'re on the waitlist. We\\'ll let you know here in Andromity.</div>';
+        card.innerHTML = close + '<div class="checkin-title" id="waitlist-title" role="status">' + waitlistJoinedText() + '</div>';
       } else {
         card.innerHTML = close + waitlistQuestionsHtml();
         const wantsNote = document.getElementById('waitlist-wants-note');
         const heardNote = document.getElementById('waitlist-heard-note');
         if (wantsNote) wantsNote.value = waitlistForm.wantsNote;
         if (heardNote) heardNote.value = waitlistForm.heardNote;
+        const email = document.getElementById('waitlist-email');
+        if (email) email.value = waitlistForm.email;
       }
       if (typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'nearest' });
       const focusSelector = waitlistForm.step === 'joined' ? '.checkin-close'
@@ -9059,12 +9101,18 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
       if (focusTarget) focusTarget.focus({ preventScroll: true });
     }
 
+    function waitlistJoinedText() {
+      if (waitlistForm.emailSent === true) return 'You\\'re on the waitlist. We\\'ll let you know here in Andromity or by email.';
+      if (waitlistForm.emailSent === false) return 'You\\'re on the waitlist, but your email couldn\\'t be sent. To add it, run Andromity: Send Feedback from the Command Palette.';
+      return 'You\\'re on the waitlist. We\\'ll let you know here in Andromity.';
+    }
+
     function waitlistQuestionsHtml() {
       const disabled = waitlistForm.sending ? ' disabled' : '';
       const chips = (list, action, isPicked) => list.map(c => '<button class="checkin-chip" data-action="' + action + '" data-id="' + escapeHtml(c.id) +
         '" aria-pressed="' + (isPicked(c.id) ? 'true' : 'false') + '"' + disabled + '>' + escapeHtml(c.label) + '</button>').join('');
       return '<div class="checkin-title" id="waitlist-title">Join the waitlist</div>' +
-        '<div class="checkin-text">Two quick questions. No email needed. Please don\\'t include contact details.</div>' +
+        '<div class="checkin-text">Two quick questions. Add your email if you\\'d like us to contact you.</div>' +
         '<div class="waitlist-question" id="waitlist-wants-label">What would you want?</div>' +
         '<div class="checkin-chips" role="group" aria-labelledby="waitlist-wants-label">' +
           chips(waitlistForm.wants, 'waitlist-want', id => waitlistForm.picked.has(id)) +
@@ -9075,6 +9123,8 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
           chips(waitlistForm.heardFrom, 'waitlist-heard', id => waitlistForm.heard === id) +
         '</div>' +
         '<input type="text" class="checkin-note" id="waitlist-heard-note" maxlength="200" aria-label="Where exactly (optional)" placeholder="Where exactly? (optional)"' + disabled + '>' +
+        '<div class="waitlist-question">Where can we reach you?</div>' +
+        emailField('waitlist-email', 'Your email (optional)', disabled) +
         (waitlistForm.error ? '<div class="checkin-error" role="alert">' + escapeHtml(waitlistForm.error) + '</div>' : '') +
         '<div class="checkin-actions"><button class="next-step-btn primary" data-action="waitlist-send"' + disabled + '>' +
           (waitlistForm.sending ? 'Joining…' : 'Join the waitlist') + '</button></div>' +
@@ -9093,6 +9143,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
           wants_note: waitlistForm.wantsNote,
           heard_from: waitlistForm.heard,
           heard_note: waitlistForm.heardNote,
+          ...(waitlistForm.email.trim() ? { contact_email: waitlistForm.email } : {}),
         });
       }
       renderWaitlistForm();
@@ -9135,6 +9186,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
       waitlistForm.sending = false;
       if (msg.ok) {
         waitlistForm.step = 'joined';
+        waitlistForm.emailSent = msg.email_sent;
         waitlistForm.error = '';
       } else {
         waitlistForm.error = String(msg.error || 'You couldn\\'t be added to the waitlist right now.');
@@ -9922,6 +9974,7 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
     const feedbackDockBtn = document.getElementById('btn-feedback-dock');
     const feedbackPopover = document.getElementById('feedback-popover');
     const feedbackText = document.getElementById('feedback-text');
+    const feedbackEmail = document.getElementById('feedback-email');
     const feedbackStatus = document.getElementById('feedback-status');
     const feedbackCount = document.getElementById('feedback-count');
     const feedbackSendBtn = document.getElementById('btn-feedback-send');
@@ -9961,13 +10014,15 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
       feedbackIssueBtn.hidden = true;
       syncFeedbackForm();
       setFeedbackStatus('Sending…');
-      vscode.postMessage({ type: 'submit_feedback', message: feedbackText.value });
+      const email = feedbackEmail ? feedbackEmail.value.trim() : '';
+      vscode.postMessage({ type: 'submit_feedback', message: feedbackText.value, ...(email ? { contact_email: email } : {}) });
     }
 
     function handleFeedbackResult(msg) {
       feedbackSending = false;
       if (msg.ok) {
         feedbackText.value = '';
+        if (feedbackEmail) feedbackEmail.value = '';
         syncFeedbackForm();
         setFeedbackStatus('Thanks! Your feedback reached the Andromity team.', 'ok');
         feedbackCloseTimer = setTimeout(() => toggleFeedback(false), 2500);
@@ -10317,6 +10372,11 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
           globalDiffStats = {};
           activeBgProcesses.clear();
           updateBgProcessStripUI();
+          if (!currentSessionId && msg.sessionId && promptInput && promptInput.value.trim()) {
+            // Typed before any chat was open: it belongs to the first one shown.
+            const firstShown = sessionsState[msg.sessionId] = sessionsState[msg.sessionId] || {};
+            if (!firstShown.draftInput) firstShown.draftInput = promptInput.value;
+          }
           if (msg.sessionId) {
             currentSessionId = msg.sessionId;
             noteSessionShown(currentSessionId);
@@ -12069,6 +12129,24 @@ export function getChatClientScript(sidebarIconUri: string, state: ChatViewState
             updateSessionCollabBadge(msg);
           }
           break;
+
+        case 'offer_prompt': {
+          if (typeof msg.prompt !== 'string' || !msg.prompt || !promptInput) break;
+          const offeredTo = msg.sessionId || currentSessionId;
+          const offeredState = sessionsState[offeredTo] = sessionsState[offeredTo] || {};
+          const shownNow = offeredTo === currentSessionId;
+          const draftText = String((shownNow ? promptInput.value : offeredState.draftInput) || '').replace(/\\s+$/, '');
+          offeredState.draftInput = draftText.includes(msg.prompt) ? draftText : draftText ? draftText + '\\n\\n' + msg.prompt : msg.prompt;
+          if (!shownNow) break;
+          promptInput.value = offeredState.draftInput;
+          promptInput.style.height = 'auto';
+          promptInput.style.height = Math.min(promptInput.scrollHeight, 160) + 'px';
+          if (sendBtn) sendBtn.classList.add('has-text');
+          promptInput.focus();
+          promptInput.setSelectionRange(0, 0);
+          promptInput.scrollTop = 0;
+          break;
+        }
 
         case 'external_prompt': {
           const extPrompt = msg.prompt || '';
